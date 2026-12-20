@@ -37,6 +37,7 @@ from kratos_core import (
     extract_first_author,
     extract_given_name,
 )
+from kratos_plots import figure_to_bytes, share_comparison_figure
 
 APP_VERSION = "2.3.0"
 _CC = coco.CountryConverter()
@@ -298,6 +299,25 @@ def _snapshot(
     return json.dumps(payload, indent=2, ensure_ascii=False)
 
 
+def _render_figure(fig, *, stem: str, key: str) -> None:
+    """Show a Plotly figure with PNG and SVG download buttons.
+
+    The static export runs only when a button is pressed (kaleido needs a
+    Chrome/Chromium binary), so rendering the page never depends on it.
+    """
+    st.plotly_chart(fig, width="stretch", key=f"chart_{key}")
+    c1, c2, _ = st.columns([1, 1, 4])
+    for column, fmt, mime in ((c1, "png", "image/png"), (c2, "svg", "image/svg+xml")):
+        column.download_button(
+            f"Download {fmt.upper()}",
+            data=lambda fmt=fmt: figure_to_bytes(fig, fmt),
+            file_name=f"{stem}.{fmt}",
+            mime=mime,
+            key=f"{fmt}_{key}",
+            on_click="ignore",
+        )
+
+
 def _metric_row(details: Dict[str, float]) -> None:
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Documents", f"{int(details['n_docs_input']):,}")
@@ -461,6 +481,11 @@ def main() -> None:
         for col in ["doc_share", "citation_share", "A_factor", "S_factor", "A_times_S"]:
             group_display[col] = group_display[col].round(4)
         st.dataframe(group_display, use_container_width=True, hide_index=True)
+        _render_figure(
+            share_comparison_figure(groups),
+            stem=f"{name}_kratos_shares_by_cell",
+            key=f"shares_{name}",
+        )
 
         if details["demographic_coverage"] < 0.8:
             st.warning(

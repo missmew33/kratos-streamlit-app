@@ -1,0 +1,68 @@
+"""Tests for kratos_plots: figures build without error and display the expected values.
+
+All inputs are synthetic and produced through the public kratos_core /
+kratos_diagnostics functions, so the figures are checked against the same
+outputs the application displays.
+"""
+
+import pandas as pd
+import pytest
+
+from kratos_core import ALL_GROUPS, compute_kratos_fixed_g
+from kratos_plots import (
+    CELL_COLORS,
+    CELL_LABELS,
+    share_comparison_figure,
+)
+
+
+def _synthetic_corpus() -> pd.DataFrame:
+    rows = []
+    cites = {
+        "female x Global North": [10, 4, 0],
+        "female x Global South": [1],
+        "male x Global North": [30, 12, 8, 5],
+        "male x Global South": [2, 0],
+    }
+    for group, values in cites.items():
+        for value in values:
+            gender, region = group.split(" x ")
+            rows.append({"group": group, "gender_category": gender, "region": region, "Cited by": value})
+    rows.append({"group": "unknown x Global North", "gender_category": "unknown", "region": "Global North", "Cited by": 3})
+    rows.append({"group": "female x unknown", "gender_category": "female", "region": "unknown", "Cited by": 7})
+    return pd.DataFrame(rows)
+
+
+@pytest.fixture()
+def corpus() -> pd.DataFrame:
+    return _synthetic_corpus()
+
+
+def test_cell_palette_is_fixed_and_colourblind_safe():
+    assert tuple(CELL_COLORS) == ALL_GROUPS
+    assert len(set(CELL_COLORS.values())) == 4
+    assert set(CELL_COLORS.values()) <= {
+        "#E69F00", "#56B4E9", "#009E73", "#F0E442", "#0072B2", "#D55E00", "#CC79A7", "#000000"
+    }
+
+
+def test_share_comparison_figure_values(corpus):
+    table, _ = compute_kratos_fixed_g(corpus)
+    fig = share_comparison_figure(table)
+
+    doc_trace, cite_trace = fig.data
+    assert list(doc_trace.x) == [CELL_LABELS[g] for g in ALL_GROUPS]
+    expected = table.set_index("Group").reindex(ALL_GROUPS)
+    assert list(doc_trace.y) == pytest.approx(expected["doc_share"].tolist())
+    assert list(cite_trace.y) == pytest.approx(expected["citation_share"].tolist())
+    assert list(doc_trace.marker.color) == [CELL_COLORS[g] for g in ALL_GROUPS]
+
+    reference_lines = [shape for shape in fig.layout.shapes if shape.y0 == shape.y1]
+    assert len(reference_lines) == 1
+    assert reference_lines[0].y0 == pytest.approx(0.25)
+    assert "justice" not in fig.layout.title.text.lower()
+
+
+def test_share_comparison_figure_requires_core_columns():
+    with pytest.raises(ValueError):
+        share_comparison_figure(pd.DataFrame({"Group": ALL_GROUPS}))
