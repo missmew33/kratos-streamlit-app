@@ -42,6 +42,7 @@ from kratos_plots import (
     coverage_funnel_counts,
     coverage_funnel_figure,
     figure_to_bytes,
+    lorenz_figure,
     share_comparison_figure,
 )
 
@@ -480,6 +481,11 @@ def main() -> None:
         c1.metric("Citation Gini", f"{concentration['Gini']:.3f}")
         c2.metric("Citation HHI", f"{concentration['HHI']:.4f}")
         c3.metric("Top 10% citation share", f"{concentration['top10_share']:.1%}")
+        _render_figure(
+            lorenz_figure(enriched["_weight_numeric"], concentration),
+            stem=f"{name}_kratos_lorenz",
+            key=f"lorenz_{name}",
+        )
 
         groups, _, _ = _analyse_corpus(enriched, lambda_param=lambda_param)
         group_display = groups[

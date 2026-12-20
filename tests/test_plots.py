@@ -8,7 +8,9 @@ outputs the application displays.
 import pandas as pd
 import pytest
 
-from kratos_core import ALL_GROUPS, compute_kratos_fixed_g
+import numpy as np
+
+from kratos_core import ALL_GROUPS, compute_citation_concentration, compute_kratos_fixed_g
 from kratos_plots import (
     CELL_COLORS,
     CELL_LABELS,
@@ -17,6 +19,8 @@ from kratos_plots import (
     component_comparison_figure,
     coverage_funnel_counts,
     coverage_funnel_figure,
+    lorenz_figure,
+    lorenz_points,
     share_comparison_figure,
 )
 
@@ -113,3 +117,39 @@ def test_coverage_funnel_figure_handles_empty_corpus():
     counts = {"total": 0, "gender_resolved": 0, "gender_and_geography_resolved": 0, "g4": 0}
     fig = coverage_funnel_figure(counts)
     assert list(fig.data[0].x) == [0, 0, 0, 0]
+
+
+def test_lorenz_points_reproduce_core_gini(corpus):
+    weights = corpus["Cited by"]
+    concentration = compute_citation_concentration(weights)
+    x, y = lorenz_points(weights)
+    assert x[0] == 0.0 and y[0] == 0.0
+    assert x[-1] == pytest.approx(1.0) and y[-1] == pytest.approx(1.0)
+    assert np.all(np.diff(y) >= 0)
+    trapezoid_gini = 1.0 - 2.0 * float(np.sum((x[1:] - x[:-1]) * (y[1:] + y[:-1]) / 2.0))
+    assert trapezoid_gini == pytest.approx(concentration["Gini"])
+
+
+def test_lorenz_figure_shows_core_values(corpus):
+    weights = corpus["Cited by"]
+    concentration = compute_citation_concentration(weights)
+    fig = lorenz_figure(weights, concentration)
+
+    names = [trace.name for trace in fig.data]
+    assert names[:2] == ["Equal distribution", "Lorenz curve"]
+    text = fig.layout.annotations[0].text
+    assert f"Gini = {concentration['Gini']:.3f}" in text
+    assert f"Top 10% citation share = {concentration['top10_share']:.1%}" in text
+
+    marker = fig.data[2]
+    n, n_top = concentration["n"], concentration["n_top"]
+    assert marker.x[0] == pytest.approx(1.0 - n_top / n)
+    assert marker.y[0] == pytest.approx(1.0 - concentration["top10_share"])
+    x, y = lorenz_points(weights)
+    assert np.interp(marker.x[0], x, y) == pytest.approx(marker.y[0])
+
+
+def test_lorenz_figure_handles_zero_citations():
+    weights = [0, 0, 0]
+    fig = lorenz_figure(weights, compute_citation_concentration(weights))
+    assert list(fig.data[1].y) == pytest.approx([0.0, 1 / 3, 2 / 3, 1.0])

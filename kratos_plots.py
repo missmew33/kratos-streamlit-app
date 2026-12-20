@@ -16,8 +16,9 @@ Visual conventions
 
 from __future__ import annotations
 
-from typing import Dict, Mapping
+from typing import Dict, Iterable, Mapping, Tuple
 
+import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 
@@ -228,6 +229,95 @@ def coverage_funnel_figure(counts: Mapping[str, int]) -> go.Figure:
     )
     fig.update_yaxes(title=None)
     return _base_layout(fig, title="Demographic metadata coverage", height=360)
+
+
+def lorenz_points(weights: Iterable[object]) -> Tuple[np.ndarray, np.ndarray]:
+    """Cumulative document share (x) and cumulative citation share (y), ascending.
+
+    Uses the same cleaning as ``compute_citation_concentration`` (non-numeric -> 0,
+    negatives clipped). The trapezoid area under these points reproduces that
+    function's Gini exactly; this is only a display transformation.
+    """
+    values = pd.to_numeric(pd.Series(list(weights)), errors="coerce").fillna(0.0).clip(lower=0.0)
+    sorted_values = np.sort(values.to_numpy(dtype=float))
+    n = sorted_values.size
+    total = float(sorted_values.sum())
+    x = np.linspace(0.0, 1.0, n + 1)
+    if n == 0 or total <= 0.0:
+        return x, x.copy()
+    y = np.concatenate([[0.0], np.cumsum(sorted_values) / total])
+    return x, y
+
+
+def lorenz_figure(weights: Iterable[object], concentration: Mapping[str, float]) -> go.Figure:
+    """Lorenz curve of document citations with Gini and top-10% share annotated.
+
+    ``concentration`` is the output of ``kratos_core.compute_citation_concentration``
+    for the same ``weights``; its Gini, n_top and top10_share are displayed as is.
+    """
+    missing = {"n", "Gini", "top10_share"} - set(concentration)
+    if missing:
+        raise ValueError(f"concentration is missing keys: {sorted(missing)}")
+    x, y = lorenz_points(weights)
+    gini = float(concentration["Gini"])
+    top10 = float(concentration["top10_share"])
+    n = float(concentration["n"])
+    n_top = float(concentration.get("n_top", 0.0))
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=[0.0, 1.0],
+            y=[0.0, 1.0],
+            mode="lines",
+            name="Equal distribution",
+            line={"color": NEUTRAL_COLOR, "dash": "dash", "width": 1.5},
+            hoverinfo="skip",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=y,
+            mode="lines",
+            name="Lorenz curve",
+            line={"color": REFERENCE_COLOR, "width": 2.5, "shape": "linear"},
+            fill="tonexty",
+            fillcolor="rgba(127,127,127,0.15)",
+            hovertemplate="Bottom %{x:.1%} of documents: %{y:.1%} of citations<extra></extra>",
+        )
+    )
+    if n > 0 and n_top > 0:
+        x_top = 1.0 - n_top / n
+        y_top = 1.0 - top10
+        fig.add_trace(
+            go.Scatter(
+                x=[x_top],
+                y=[y_top],
+                mode="markers",
+                name="Top 10% of documents starts here",
+                marker={"color": "#D55E00", "size": 10, "symbol": "diamond"},
+                hovertemplate=f"Top {int(n_top):,} documents hold {top10:.1%} of citations<extra></extra>",
+            )
+        )
+    fig.add_annotation(
+        x=0.03,
+        y=0.97,
+        xref="paper",
+        yref="paper",
+        xanchor="left",
+        yanchor="top",
+        showarrow=False,
+        align="left",
+        text=f"Gini = {gini:.3f}<br>Top 10% citation share = {top10:.1%}",
+        bgcolor="rgba(255,255,255,0.85)",
+        bordercolor=NEUTRAL_COLOR,
+        borderwidth=1,
+        name="concentration_summary",
+    )
+    fig.update_xaxes(title="Cumulative share of documents (ascending citations)", tickformat=".0%", range=[0, 1])
+    fig.update_yaxes(title="Cumulative share of citations", tickformat=".0%", range=[0, 1], scaleanchor="x")
+    return _base_layout(fig, title="Citation concentration (Lorenz curve)", height=460)
 
 
 def figure_to_bytes(fig: go.Figure, fmt: str) -> bytes:
