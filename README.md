@@ -149,6 +149,7 @@ These are descriptions of how the diagnostics depend on analyst choices, not con
 - `scripts/kratos_analyze_csv.py`: record-level demographic audit, G=4 group metrics, corpus snapshot, and full-corpus citation concentration.
 - `scripts/kratos_g4_sensitivity.py`: unresolved-gender sensitivity and matched-size resampling (CLI; the procedures live in `kratos_sensitivity.py`).
 - `scripts/kratos_null_baseline.py`: exact resolved-set permutation calibration plus composition diagnostics.
+- `scripts/kratos_manuscript_pipeline.py`: regenerates every manuscript-facing table from the demographic-audit CSVs with one software version (orchestration of existing functions only; seed conventions of the archive's SEEDS.md, per-corpus child streams for imputation-based procedures), plus `pipeline_snapshot.json` with input hashes, commit, versions and parameters.
 - `kratos_diagnostics.py`: reusable implementation of null calibration, Monte Carlo summaries, and composition diagnostics.
 - `pages/2_Robustness_diagnostics.py`: interactive multi-corpus robustness page with downloadable null summaries, permutation draws, and reproducibility snapshot.
 - `tests/`: regression tests for geography resolution, fixed G=4 treatment, citation entropy, KCDI boundary behaviour, KJI architecture, resolved-set permutation calibration, and production-app startup.
