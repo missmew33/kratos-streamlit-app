@@ -88,3 +88,31 @@ reported as ties.
 
 Figures (synthetic data only in the repository gallery), aggregated CSVs (no record-level
 data) and the new Streamlit page `pages/4_Sensitivity.py`. No Scopus records are added.
+
+---
+
+### Amendment 2026-12-20: independent per-corpus random streams
+
+**Status:** added the same day, after review of the implementation and **before any analysis
+of real data**. The original entry above is left unchanged.
+
+**Change.** In procedure 2 (imputation) and in the "impute" specifications of procedure 3,
+each corpus no longer reuses the master seed. Instead, independent child streams are derived
+with `numpy.random.SeedSequence(20260831).spawn(k)`, where *k* is the number of corpora, and
+child *i* is assigned to the *i*-th corpus in **alphabetical order of corpus name** (so the
+assignment is reproducible and does not depend on upload order). Each corpus's child seed
+(`entropy`, `spawn_key`) is recorded in the aggregated CSV outputs and in the run snapshot.
+
+**Reason.** With one seed shared by all corpora, the imputation draws of different corpora
+share common random numbers. That induces artificial correlation between corpora, which
+understates how often the cross-corpus ordering changes under imputation and biases the
+stability verdict towards "stable". Independent streams remove that correlation.
+
+**Unchanged.**
+- Within a corpus, the same child stream is reused for every λ and weighting of the
+  specification curve, so specifications are still compared on the same imputed draws.
+- Draws are still paired by index across corpora for ranking comparisons; with independent
+  streams this pairing no longer induces correlation.
+- The single-corpus CLI `scripts/kratos_g4_sensitivity.py` keeps using the seed it is given
+  (default 20260831) and its outputs remain byte-identical to the previous version.
+- B = 1,000, master seed 20260831, λ grid, specifications and the stability definition.
