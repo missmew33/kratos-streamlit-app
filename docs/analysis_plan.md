@@ -173,3 +173,16 @@ uncertainty for the primary specification and no partial-identification bounds.
   excluded). The observed value is reported next to the bounds, labelled as a different
   estimand, and is not required to lie within them. The bounds must contain every imputed
   draw (and their median) and the 4 corners, since all of them are feasible assignments.
+
+**Precision of (b), added 2026-12-20 16:18 CET, before the corresponding code (still post hoc).**
+- Pairwise bootstrap comparison: for every pair of corpora (X, Y), with the reference order
+  given by the observed primary KJI, report the share of bootstrap draws in which the order is
+  maintained (KJI_X − KJI_Y has the same sign as observed; |difference| < 1e-9 counts as not
+  maintained) and the percentile 95% interval of KJI_X − KJI_Y.
+- Draws are paired by index; the corpus bootstrap samples are independent (separate grandchild
+  seeds), so the pairing induces no correlation.
+- Per-draw values are obtained by replaying exactly the random sequence of
+  `bootstrap_observed` (same seed, same `rng.integers(0, n, n)` calls, same
+  `kratos_components`), so the per-corpus intervals are identical to that function's output.
+- Clarification of (a): per corpus, years that still hold fewer than 5 documents inside their
+  3-year window are reported and flagged as "sparse after windowing"; the rule itself is unchanged.
