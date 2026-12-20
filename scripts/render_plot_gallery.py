@@ -29,6 +29,9 @@ from kratos_diagnostics import (  # noqa: E402
 )
 from kratos_plots import (  # noqa: E402
     COMPONENTS,
+    imputation_distribution_figure,
+    lambda_sensitivity_figure,
+    specification_curve_figure,
     component_comparison_figure,
     coverage_funnel_counts,
     coverage_funnel_figure,
@@ -37,6 +40,7 @@ from kratos_plots import (  # noqa: E402
     null_distribution_figure,
     share_comparison_figure,
 )
+from kratos_sensitivity import run_sensitivity  # noqa: E402
 
 GENDERS = ("female", "male", "unknown")
 REGIONS = ("Global North", "Global South", "unknown")
@@ -55,11 +59,16 @@ def synthetic_corpus(n: int, p_gender, p_region, scale: float, seed: int) -> pd.
     region = rng.choice(REGIONS, size=n, p=p_region)
     boost = np.where(region == "Global North", 1.6, 1.0) * np.where(gender == "male", 1.3, 1.0)
     cites = np.floor(rng.lognormal(mean=1.2, sigma=1.25, size=n) * boost * scale).astype(int)
+    # Publication year with an age effect on citations, so the year-normalised
+    # specifications of the sensitivity page differ from raw citations.
+    year = rng.integers(2012, 2025, size=n)
+    cites = np.floor(cites * (1 + (2024 - year) / 10)).astype(int)
     return pd.DataFrame(
         {
             "gender_category": gender,
             "region": region,
             "group": [f"{g} x {r}" for g, r in zip(gender, region)],
+            "Year": year,
             "Cited by": cites,
         }
     )
@@ -70,6 +79,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=Path("docs/figures"))
     parser.add_argument("--csv-dir", type=Path, default=None)
     parser.add_argument("--B", type=int, default=5000)
+    parser.add_argument("--imputation-B", type=int, default=1000)
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
@@ -106,6 +116,20 @@ def main() -> None:
     for metric in NULL_METRICS:
         save(null_distribution_figure(draws, summary, metric), f"5_null_{metric}")
     print(f"({first_name}; B={args.B})")
+
+    results = run_sensitivity(corpora, B=args.imputation_B, seed=20260831, weight_col="Cited by", year_col="Year")
+    save(lambda_sensitivity_figure(results["lambda"]), "6_sensitivity_lambda")
+    save(
+        imputation_distribution_figure(
+            results["imputation_draws"],
+            results["imputation_summary"],
+            share_ranking_changed=results["imputation_share_ranking_changed"],
+        ),
+        "7_sensitivity_imputation",
+    )
+    save(specification_curve_figure(results["specifications"][first_name], corpus=first_name), "8_specification_curve")
+    print("stability:", results["stability"])
+    print(results["lambda_ranking"][["lambda", "ranking", "reversals_vs_previous"]].to_string(index=False))
 
 
 if __name__ == "__main__":

@@ -16,11 +16,12 @@ Visual conventions
 
 from __future__ import annotations
 
-from typing import Dict, Iterable, Mapping, Sequence, Tuple
+from typing import Dict, Iterable, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
 from kratos_core import (
     ALL_GROUPS,
@@ -60,6 +61,8 @@ COMPONENT_LABELS: Dict[str, str] = {
 
 GENDER_PROXY_NOTE = "Gender is a metadata-derived proxy, not self-identified gender."
 NULL_BASELINE_NOTE = "Conditional diagnostic baseline, not a confidence interval."
+SENSITIVITY_NOTE = "Exploratory sensitivity analysis; gender is a metadata-derived proxy."
+PRIMARY_COLOR = "#D55E00"  # vermillion: highlights the primary specification / observed value
 
 NEUTRAL_COLOR = "#7F7F7F"
 REFERENCE_COLOR = "#000000"
@@ -478,6 +481,225 @@ def null_distribution_figure(
         notes=(NULL_BASELINE_NOTE, GENDER_PROXY_NOTE),
     )
     fig.update_layout(showlegend=False, bargap=0.02, margin={"t": 100})
+    return fig
+
+
+def lambda_sensitivity_figure(table: pd.DataFrame, *, primary_lambda: float = 0.5) -> go.Figure:
+    """KCDI and KJI against lambda, one line per corpus, primary lambda marked.
+
+    ``table`` is ``kratos_sensitivity.lambda_sensitivity`` output (columns corpus,
+    lambda, KCDI, KJI).
+    """
+    missing = {"corpus", "lambda", "KCDI", "KJI"} - set(table.columns)
+    if missing:
+        raise ValueError(f"table is missing columns: {sorted(missing)}")
+    fig = make_subplots(rows=1, cols=2, subplot_titles=("KCDI", "KJI"), horizontal_spacing=0.1)
+    for i, (name, sub) in enumerate(table.groupby("corpus", sort=False)):
+        sub = sub.sort_values("lambda")
+        color = CORPUS_COLORS[i % len(CORPUS_COLORS)]
+        for col, metric in ((1, "KCDI"), (2, "KJI")):
+            fig.add_trace(
+                go.Scatter(
+                    x=sub["lambda"],
+                    y=sub[metric],
+                    mode="lines+markers",
+                    name=str(name),
+                    legendgroup=str(name),
+                    showlegend=col == 1,
+                    line={"color": color, "width": 2},
+                    marker={"size": 6},
+                    hovertemplate=f"{name}<br>λ = %{{x:.1f}}<br>{metric} = %{{y:.4f}}<extra></extra>",
+                ),
+                row=1,
+                col=col,
+            )
+    for col in (1, 2):
+        fig.add_vline(
+            x=primary_lambda,
+            line={"color": PRIMARY_COLOR, "dash": "dash", "width": 1.5},
+            row=1,
+            col=col,
+            name="primary_lambda",
+        )
+    fig.add_annotation(
+        x=primary_lambda, y=0.02, xref="x", yref="paper", xanchor="left", yanchor="bottom", xshift=4,
+        text=f"Primary λ = {primary_lambda:g}", showarrow=False,
+        font={"color": PRIMARY_COLOR, "size": 12}, name="primary_label",
+    )
+    fig.update_xaxes(title="λ (weight of H′D in KCDI)", range=[-0.03, 1.03], dtick=0.1)
+    fig.update_yaxes(title="Value", range=[0, 1.05], col=1)
+    fig.update_yaxes(range=[0, 1.05], col=2)
+    _base_layout(fig, title="Sensitivity of KCDI and KJI to λ", height=450, notes=(SENSITIVITY_NOTE,))
+    fig.update_layout(margin={"t": 120}, legend={"y": 1.14})
+    return fig
+
+
+def imputation_distribution_figure(
+    draws: pd.DataFrame,
+    summary: pd.DataFrame,
+    *,
+    share_ranking_changed: Optional[float] = None,
+) -> go.Figure:
+    """Observed KJI against its distribution under stratified gender imputation.
+
+    ``draws`` and ``summary`` come from ``kratos_sensitivity.imputation_sensitivity``;
+    ``share_ranking_changed`` from ``ranking_stability_under_imputation``. One box
+    per corpus (B imputed draws) with the observed exclusion value as a diamond.
+    """
+    if {"corpus", "KJI"} - set(draws.columns) or {"corpus", "observed_KJI"} - set(summary.columns):
+        raise ValueError("draws/summary are missing corpus/KJI columns")
+    fig = go.Figure()
+    names = list(summary["corpus"])
+    for i, name in enumerate(names):
+        color = CORPUS_COLORS[i % len(CORPUS_COLORS)]
+        values = draws.loc[draws["corpus"] == name, "KJI"]
+        fig.add_trace(
+            go.Box(
+                x=[str(name)] * len(values),
+                y=values,
+                name=str(name),
+                legendgroup="imputed",
+                showlegend=i == 0,
+                boxpoints=False,
+                fillcolor=color,
+                opacity=0.55,
+                line={"color": color},
+                hovertemplate=f"{name}<br>Imputed KJI: %{{y:.4f}}<extra></extra>",
+            )
+        )
+    fig.update_traces(selector={"type": "box"}, name="KJI with imputation (B draws)")
+    fig.add_trace(
+        go.Scatter(
+            x=[str(n) for n in names],
+            y=summary["observed_KJI"],
+            mode="markers",
+            name="Observed KJI (unresolved excluded)",
+            marker={"color": PRIMARY_COLOR, "symbol": "diamond", "size": 13, "line": {"color": "white", "width": 1}},
+            hovertemplate="%{x}<br>Observed KJI: %{y:.4f}<extra></extra>",
+        )
+    )
+    if share_ranking_changed is not None:
+        n_draws = int(draws.groupby("corpus").size().min()) if not draws.empty else 0
+        fig.add_annotation(
+            x=0.0, y=1.0, xref="paper", yref="paper", xanchor="left", yanchor="bottom",
+            yshift=6, showarrow=False, align="left",
+            text=(
+                f"Cross-corpus KJI ordering differs from the observed ordering in "
+                f"{share_ranking_changed:.1%} of {n_draws:,} imputed draws"
+            ),
+            name="ranking_change",
+        )
+    fig.update_yaxes(title="KJI", rangemode="tozero")
+    fig.update_xaxes(title="Corpus")
+    _base_layout(fig, title="Unresolved gender proxy: observed vs imputed KJI", height=450, notes=(SENSITIVITY_NOTE,))
+    fig.update_layout(margin={"t": 130}, legend={"y": 1.1})
+    return fig
+
+
+SPEC_OPTION_ROWS = (
+    ("lambda", 0.25, "λ = 0.25"),
+    ("lambda", 0.5, "λ = 0.5"),
+    ("lambda", 0.75, "λ = 0.75"),
+    ("unresolved", "exclude", "Unresolved: exclude"),
+    ("unresolved", "impute", "Unresolved: impute"),
+    ("weighting", "raw citations", "Weights: raw citations"),
+    ("weighting", "year-normalised", "Weights: year-normalised"),
+)
+
+
+def specification_curve_figure(spec_table: pd.DataFrame, *, corpus: Optional[str] = None) -> go.Figure:
+    """Specification curve: KJI per specification, sorted, primary highlighted.
+
+    ``spec_table`` is ``kratos_sensitivity.specification_curve`` output for one
+    corpus. The upper panel shows KJI (imputed specifications with their
+    2.5-97.5% range over draws); the lower panel marks the options of each
+    specification. Unavailable specifications are listed in a note.
+    """
+    required = {"specification", "lambda", "unresolved", "weighting", "available", "KJI", "KJI_p025", "KJI_p975", "is_primary"}
+    missing = required - set(spec_table.columns)
+    if missing:
+        raise ValueError(f"spec_table is missing columns: {sorted(missing)}")
+    avail = spec_table[spec_table["available"]].sort_values(["KJI", "specification"]).reset_index(drop=True)
+    x = list(range(1, len(avail) + 1))
+    colors = [PRIMARY_COLOR if primary else "#4D4D4D" for primary in avail["is_primary"]]
+    sizes = [14 if primary else 9 for primary in avail["is_primary"]]
+
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.62, 0.38], vertical_spacing=0.04)
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=avail["KJI"],
+            mode="markers",
+            name="KJI by specification",
+            marker={"color": colors, "size": sizes, "line": {"color": "white", "width": 1}},
+            error_y={
+                "type": "data",
+                "symmetric": False,
+                "array": (avail["KJI_p975"] - avail["KJI"]).tolist(),
+                "arrayminus": (avail["KJI"] - avail["KJI_p025"]).tolist(),
+                "color": "#9A9A9A",
+                "thickness": 1.2,
+                "width": 3,
+            },
+            customdata=avail[["specification"]].to_numpy(),
+            hovertemplate="%{customdata[0]}<br>KJI = %{y:.4f}<extra></extra>",
+            showlegend=False,
+        ),
+        row=1,
+        col=1,
+    )
+    primary = avail[avail["is_primary"]]
+    if not primary.empty:
+        px_ = int(primary.index[0]) + 1
+        fig.add_hline(
+            y=float(primary["KJI"].iloc[0]), line={"color": PRIMARY_COLOR, "dash": "dot", "width": 1},
+            row=1, col=1, name="primary_kji",
+        )
+        fig.add_annotation(
+            x=px_, y=float(primary["KJI"].iloc[0]), xref="x", yref="y", yshift=14,
+            text="Primary", showarrow=False, font={"color": PRIMARY_COLOR, "size": 12}, name="primary_label",
+        )
+
+    labels = [label for _, _, label in SPEC_OPTION_ROWS]
+    for row_i, (field, value, label) in enumerate(SPEC_OPTION_ROWS):
+        if field == "lambda":
+            used = np.isclose(avail["lambda"].astype(float), float(value))
+        else:
+            used = (avail[field] == value).to_numpy()
+        fig.add_trace(
+            go.Scatter(
+                x=x,
+                y=[label] * len(x),
+                mode="markers",
+                marker={
+                    "color": [
+                        (PRIMARY_COLOR if p else "#3C3C3C") if u else "#E5E5E5"
+                        for u, p in zip(used, avail["is_primary"])
+                    ],
+                    "size": 9,
+                    "symbol": "circle",
+                },
+                hoverinfo="skip",
+                showlegend=False,
+                name=f"option: {label}",
+            ),
+            row=2,
+            col=1,
+        )
+    fig.update_yaxes(title="KJI", row=1, col=1)
+    fig.update_yaxes(categoryorder="array", categoryarray=labels[::-1], row=2, col=1, title=None)
+    fig.update_xaxes(title="Specification (sorted by KJI)", dtick=1, row=2, col=1)
+    unavailable = spec_table.loc[~spec_table["available"], "specification"].tolist()
+    if unavailable:
+        fig.add_annotation(
+            x=1.0, y=1.0, xref="paper", yref="paper", xanchor="right", yanchor="bottom", yshift=4,
+            showarrow=False, font={"size": 11, "color": "#555555"},
+            text=f"{len(unavailable)} specifications unavailable (no publication-year column)",
+            name="unavailable",
+        )
+    title = "Specification curve of KJI" + (f": {corpus}" if corpus else "")
+    _base_layout(fig, title=title, height=560, notes=(SENSITIVITY_NOTE,))
+    fig.update_layout(margin={"l": 190})
     return fig
 
 
