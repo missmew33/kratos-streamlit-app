@@ -9,6 +9,9 @@ aggregated results are offered for download (no record-level data).
 
 from __future__ import annotations
 
+from datetime import datetime
+import json
+
 import pandas as pd
 import streamlit as st
 
@@ -166,8 +169,12 @@ if multi:
 st.caption(
     "Unresolved gender is imputed only for records with known Global North/South geography, "
     "using the observed resolved female share of that region; geography-unknown records stay excluded. "
-    "This is a measurement-sensitivity scenario, not an estimate of any author's gender."
+    "This is a measurement-sensitivity scenario, not an estimate of any author's gender. "
+    "Each corpus uses an independent random stream (SeedSequence(master seed).spawn(k), assigned by "
+    "alphabetical corpus name); the same stream is reused for every specification of that corpus."
 )
+with st.expander("Random streams per corpus"):
+    st.dataframe(results["random_streams"], width="stretch", hide_index=True)
 
 # 3. Specification curve -----------------------------------------------------
 st.header("3. Specification curve (multiverse)")
@@ -198,6 +205,7 @@ if multi:
 # Downloads ------------------------------------------------------------------
 st.header("Download aggregated results")
 tables = {
+    "random_streams": results["random_streams"],
     "lambda_sensitivity": results["lambda"],
     "lambda_ranking": results["lambda_ranking"],
     "imputation_summary": results["imputation_summary"],
@@ -216,5 +224,32 @@ for label, frame in tables.items():
         key=f"csv_{label}",
         on_click="ignore",
     )
+
+snapshot = {
+    "generated_at": datetime.now().isoformat(),
+    "app_version": base.APP_VERSION,
+    "analysis_plan": "docs/analysis_plan.md, entry 2026-12-20 + amendment 2026-12-20 (independent per-corpus random streams)",
+    "B": int(B),
+    "master_seed": int(seed),
+    "random_streams": results["random_streams"].to_dict(orient="records"),
+    "column_mappings": {
+        "author": author_col,
+        "affiliations": affiliations_col,
+        "country": country_col,
+        "weight": weight_col,
+        "year": year_col,
+    },
+    "corpora": {name: int(len(frame)) for name, frame in corpora.items()},
+    "stability": results["stability"],
+}
+buttons.download_button(
+    "sensitivity_snapshot.json",
+    data=json.dumps(snapshot, indent=2, ensure_ascii=False, default=str).encode("utf-8"),
+    file_name=f"kratos_sensitivity_snapshot_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json",
+    mime="application/json",
+    icon=":material/download:",
+    key="snapshot_json",
+    on_click="ignore",
+)
 
 st.caption(f"{SENSITIVITY_NOTE} Downloads contain aggregated results only, no record-level data.")
