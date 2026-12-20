@@ -37,6 +37,16 @@ from kratos_core import (
     extract_first_author,
     extract_given_name,
 )
+from kratos_plots import (
+    STATIC_EXPORT_UNAVAILABLE_MESSAGE,
+    component_comparison_figure,
+    coverage_funnel_counts,
+    coverage_funnel_figure,
+    figure_to_bytes,
+    lorenz_figure,
+    share_comparison_figure,
+    static_export_available,
+)
 
 APP_VERSION = "2.3.0"
 _CC = coco.CountryConverter()
@@ -298,6 +308,42 @@ def _snapshot(
     return json.dumps(payload, indent=2, ensure_ascii=False)
 
 
+@st.cache_resource(show_spinner=False)
+def _static_export_available() -> bool:
+    """Probe kaleido once per server process."""
+    return static_export_available()
+
+
+def _render_figure(fig, *, stem: str, key: str) -> None:
+    """Show a Plotly figure with PNG and SVG download buttons.
+
+    Static export needs kaleido plus a Chrome/Chromium binary. When that is not
+    available the buttons are replaced by an ``st.info`` pointing to the camera
+    button of the Plotly toolbar, which exports a PNG in the browser.
+    """
+    st.plotly_chart(
+        fig,
+        width="stretch",
+        key=f"chart_{key}",
+        config={"toImageButtonOptions": {"format": "png", "filename": stem, "scale": 2}},
+    )
+    if not _static_export_available():
+        st.info(STATIC_EXPORT_UNAVAILABLE_MESSAGE, icon=":material/photo_camera:")
+        return
+    buttons = st.container(horizontal=True)
+    for fmt, mime in (("png", "image/png"), ("svg", "image/svg+xml")):
+        buttons.download_button(
+            fmt.upper(),
+            icon=":material/download:",
+            help=f"Download this figure as {fmt.upper()}",
+            data=lambda fmt=fmt: figure_to_bytes(fig, fmt),
+            file_name=f"{stem}.{fmt}",
+            mime=mime,
+            key=f"{fmt}_{key}",
+            on_click="ignore",
+        )
+
+
 def _metric_row(details: Dict[str, float]) -> None:
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Documents", f"{int(details['n_docs_input']):,}")
@@ -430,6 +476,11 @@ def main() -> None:
         for col in ["Coverage", "H_D_prime", "H_C_prime", "KCDI", "P", "R", "KJI", "Gini", "HHI", "Top10_share"]:
             display[col] = display[col].astype(float).round(4)
         st.dataframe(display, use_container_width=True, hide_index=True)
+        _render_figure(
+            component_comparison_figure(comparison),
+            stem="kratos_components_by_corpus",
+            key="components",
+        )
         st.caption(
             "Corpus ordering should be interpreted only after the common-window, matched-size, "
             "parameter, and unresolved-metadata sensitivity analyses used in the manuscript."
@@ -439,11 +490,21 @@ def main() -> None:
         st.divider()
         st.subheader(name)
         _metric_row(details)
+        _render_figure(
+            coverage_funnel_figure(coverage_funnel_counts(enriched)),
+            stem=f"{name}_kratos_coverage_funnel",
+            key=f"funnel_{name}",
+        )
 
         c1, c2, c3 = st.columns(3)
         c1.metric("Citation Gini", f"{concentration['Gini']:.3f}")
         c2.metric("Citation HHI", f"{concentration['HHI']:.4f}")
         c3.metric("Top 10% citation share", f"{concentration['top10_share']:.1%}")
+        _render_figure(
+            lorenz_figure(enriched["_weight_numeric"], concentration),
+            stem=f"{name}_kratos_lorenz",
+            key=f"lorenz_{name}",
+        )
 
         groups, _, _ = _analyse_corpus(enriched, lambda_param=lambda_param)
         group_display = groups[
@@ -461,6 +522,11 @@ def main() -> None:
         for col in ["doc_share", "citation_share", "A_factor", "S_factor", "A_times_S"]:
             group_display[col] = group_display[col].round(4)
         st.dataframe(group_display, use_container_width=True, hide_index=True)
+        _render_figure(
+            share_comparison_figure(groups),
+            stem=f"{name}_kratos_shares_by_cell",
+            key=f"shares_{name}",
+        )
 
         if details["demographic_coverage"] < 0.8:
             st.warning(
