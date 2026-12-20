@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 
 from kratos_core import ALL_GROUPS, G, _weighted_geometric_kcdi, compute_kratos_fixed_g
-from kratos_diagnostics import bootstrap_observed, publication_year_normalised_weights
+from kratos_diagnostics import bootstrap_observed, kratos_components, publication_year_normalised_weights
 
 # Fixed by docs/analysis_plan.md (2026-12-20).
 LAMBDA_GRID: Tuple[float, ...] = tuple(round(i / 10, 1) for i in range(11))
@@ -485,6 +485,35 @@ def sparse_years(frame: pd.DataFrame, *, year_col: str = "Year", min_docs: int =
     return sorted(int(y) for y in counts.index[counts < min_docs])
 
 
+def sparse_year_table(
+    corpora: Mapping[str, pd.DataFrame], *, year_col: Optional[str] = "Year", min_docs: int = WINDOW_MIN_DOCS
+) -> pd.DataFrame:
+    """Per corpus: sparse years, and those still sparse inside their 3-year window.
+
+    A year is "sparse after windowing" when its centred window (year - 1, year,
+    year + 1) still holds fewer than ``min_docs`` documents of the complete corpus.
+    """
+    rows = []
+    for name, frame in corpora.items():
+        years = (
+            pd.to_numeric(frame[year_col], errors="coerce").dropna()
+            if year_col and year_col in frame.columns
+            else pd.Series(dtype=float)
+        )
+        sparse = sparse_years(frame, year_col=year_col, min_docs=min_docs) if len(years) else []
+        after = [y for y in sparse if int(((years >= y - 1) & (years <= y + 1)).sum()) < min_docs]
+        rows.append(
+            {
+                "corpus": name,
+                "n_sparse_years": len(sparse),
+                "sparse_years": ", ".join(map(str, sparse)),
+                "n_sparse_after_windowing": len(after),
+                "sparse_after_windowing": ", ".join(map(str, after)),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
 def _weight_columns(
     frame: pd.DataFrame, *, weight_col: str, year_col: Optional[str], windows: bool = False
 ) -> Tuple[pd.DataFrame, Dict[str, Optional[str]]]:
@@ -737,6 +766,74 @@ def bootstrap_primary(
                 "ci95_high_KJI": kji["boot_q975"],
             }
         )
+    return pd.DataFrame(rows)
+
+
+def _resolved_codes(frame: pd.DataFrame, group_col: str, weight_col: str):
+    resolved = frame[frame[group_col].isin(ALL_GROUPS)]
+    groups = resolved[group_col].map({group: i for i, group in enumerate(ALL_GROUPS)}).to_numpy(dtype=int)
+    cites = pd.to_numeric(resolved[weight_col], errors="coerce").fillna(0.0).clip(lower=0.0).to_numpy()
+    return groups, cites
+
+
+def bootstrap_kji_draws(groups, cites, *, B: int, seed: SeedLike, lam: float = PRIMARY_LAMBDA) -> np.ndarray:
+    """Per-draw KJI replaying exactly the random sequence of ``bootstrap_observed``.
+
+    Same generator, same ``rng.integers(0, n, n)`` calls and same ``kratos_components``,
+    so its percentiles equal ``bootstrap_observed``'s (tested).
+    """
+    if B <= 0:
+        raise ValueError("B must be positive")
+    rng = np.random.default_rng(seed)
+    groups = np.asarray(groups, dtype=int)
+    cites = np.asarray(cites, dtype=float)
+    n = len(groups)
+    out = np.empty(B, dtype=float)
+    for b in range(B):
+        idx = rng.integers(0, n, n)
+        out[b] = kratos_components(groups[idx], cites[idx], lam)["KJI"]
+    return out
+
+
+def bootstrap_pairwise(
+    corpora: Mapping[str, pd.DataFrame],
+    *,
+    B: int = BOOTSTRAP_B,
+    seed: int = SENSITIVITY_SEED,
+    group_col: str = "group",
+    weight_col: str = "Cited by",
+    lam: float = PRIMARY_LAMBDA,
+    tol: float = TIE_TOLERANCE,
+) -> pd.DataFrame:
+    """For each pair of corpora: share of draws keeping the reference order and 95% CI of the difference.
+
+    Reference order = observed primary KJI (higher corpus first). Draws are paired by
+    index; corpus samples are independent (separate grandchild seeds).
+    """
+    seeds = corpus_bootstrap_seed_sequences(list(corpora), seed)
+    draws, observed = {}, {}
+    for name, frame in corpora.items():
+        groups, cites = _resolved_codes(frame, group_col, weight_col)
+        draws[name] = bootstrap_kji_draws(groups, cites, B=B, seed=seeds[str(name)], lam=lam)
+        observed[name] = kratos_components(groups, cites, lam)["KJI"]
+    rows = []
+    names = list(corpora)
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            hi, lo = (a, b) if observed[a] >= observed[b] else (b, a)
+            diff = draws[hi] - draws[lo]
+            rows.append(
+                {
+                    "corpus_higher_observed": hi,
+                    "corpus_lower_observed": lo,
+                    "B": int(B),
+                    "observed_difference": observed[hi] - observed[lo],
+                    "observed_tie": bool(abs(observed[hi] - observed[lo]) < tol),
+                    "share_draws_order_maintained": float(np.mean(diff >= tol)),
+                    "ci95_low_difference": float(np.quantile(diff, 0.025)),
+                    "ci95_high_difference": float(np.quantile(diff, 0.975)),
+                }
+            )
     return pd.DataFrame(rows)
 
 
@@ -1010,12 +1107,11 @@ def run_sensitivity(
         extra["bounds"] = unresolved_gender_bounds(
             corpora, imputation_summary=imp_summary, group_col=group_col, weight_col=weight_col
         )
-        extra["sparse_years"] = pd.DataFrame(
-            [
-                {"corpus": name, "sparse_years": ", ".join(map(str, sparse_years(frame, year_col=year_col))) if year_col else ""}
-                for name, frame in corpora.items()
-            ]
-        )
+        extra["sparse_years"] = sparse_year_table(corpora, year_col=year_col)
+        if len(corpora) > 1:
+            extra["bootstrap_pairs"] = bootstrap_pairwise(
+                corpora, B=bootstrap_B, seed=seed, group_col=group_col, weight_col=weight_col
+            )
         if len(corpora) > 1:
             post = multi_ranks[multi_ranks["post_hoc"]]
             extra["post_hoc_multiverse_specifications_changing_ranking"] = post.loc[
