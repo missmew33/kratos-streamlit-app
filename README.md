@@ -140,6 +140,8 @@ Raw or record-level Scopus-derived metadata are not redistributed through this r
 - a KJI specification curve over λ ∈ {0.25, 0.5, 0.75} × unresolved {exclude, impute} × weighting {raw, publication-year-normalised}, with the primary specification highlighted;
 - a stability verdict using the plan's definition, and CSV downloads of aggregated results only.
 
+**Post hoc additions (amendment 2026-12-20b).** Written after viewing real-data results and labelled as post hoc wherever they appear (a page toggle, on by default): year-normalised weights with centred 3-year windows for publication years with fewer than 5 documents (6 extra specifications, kept out of the planned stability verdict), a bootstrap 95% CI of the primary KJI (`bootstrap_observed`, B = 2,000), and Manski-type outer bounds of KJI over every female/male assignment of unresolved gender, reported next to the observed KJI as a different estimand.
+
 These are descriptions of how the diagnostics depend on analyst choices, not confidence intervals and not rankings of epistemic justice. `scripts/render_plot_gallery.py` regenerates the example figures in `docs/figures/` from synthetic data only.
 
 ## Reproducibility utilities
