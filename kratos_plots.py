@@ -596,6 +596,114 @@ def imputation_distribution_figure(
     return fig
 
 
+POST_HOC_NOTE = "Post hoc analyses (amendment 2026-12-20b), added after viewing real-data results."
+BOUNDS_NOTE = (
+    "Bounds: KJI after assigning unresolved gender (outer bound); "
+    "observed KJI: resolved set only, a different estimand."
+)
+
+
+def imputation_bounds_figure(
+    draws: pd.DataFrame,
+    summary: pd.DataFrame,
+    *,
+    bootstrap: Optional[pd.DataFrame] = None,
+    bounds: Optional[pd.DataFrame] = None,
+    share_ranking_changed: Optional[float] = None,
+) -> go.Figure:
+    """Observed KJI (with bootstrap 95% CI) vs imputed KJI and Manski-type bounds.
+
+    Per corpus, left to right: observed KJI on the resolved set with its bootstrap
+    interval, the box of B imputed draws, and the outer bounds over all assignments
+    of unresolved gender with the 4 region-level corners. Post hoc (amendment
+    2026-12-20b).
+    """
+    if {"corpus", "KJI"} - set(draws.columns) or {"corpus", "observed_KJI"} - set(summary.columns):
+        raise ValueError("draws/summary are missing corpus/KJI columns")
+    names = [str(n) for n in summary["corpus"]]
+    fig = go.Figure()
+    for i, name in enumerate(names):
+        color = CORPUS_COLORS[i % len(CORPUS_COLORS)]
+        values = draws.loc[draws["corpus"].astype(str) == name, "KJI"]
+        fig.add_trace(
+            go.Box(
+                x=[i] * len(values), y=values, name="KJI with imputation (B draws)", legendgroup="imputed",
+                showlegend=i == 0, boxpoints=False, fillcolor=color, opacity=0.55, line={"color": color},
+                width=0.22, hovertemplate=f"{name}<br>Imputed KJI: %{{y:.4f}}<extra></extra>",
+            )
+        )
+    observed = summary.set_index(summary["corpus"].astype(str))["observed_KJI"]
+    error = None
+    if bootstrap is not None:
+        b = bootstrap.set_index(bootstrap["corpus"].astype(str)).reindex(names)
+        error = {
+            "type": "data", "symmetric": False,
+            "array": (b["ci95_high_KJI"] - observed.reindex(names)).tolist(),
+            "arrayminus": (observed.reindex(names) - b["ci95_low_KJI"]).tolist(),
+            "color": PRIMARY_COLOR, "thickness": 1.6, "width": 6,
+        }
+    fig.add_trace(
+        go.Scatter(
+            x=[i - 0.3 for i in range(len(names))], y=observed.reindex(names), mode="markers",
+            name="Observed KJI, resolved set" + (" (bootstrap 95% CI)" if bootstrap is not None else ""),
+            marker={"color": PRIMARY_COLOR, "symbol": "diamond", "size": 12, "line": {"color": "white", "width": 1}},
+            error_y=error, customdata=names,
+            hovertemplate="%{customdata}<br>Observed KJI: %{y:.4f}<extra></extra>",
+        )
+    )
+    if bounds is not None:
+        bd = bounds.set_index(bounds["corpus"].astype(str)).reindex(names)
+        xs = [i + 0.3 for i in range(len(names))]
+        mid = (bd["KJI_lower"] + bd["KJI_upper"]) / 2
+        fig.add_trace(
+            go.Scatter(
+                x=xs, y=mid, mode="markers", name="Bounds over assignments (outer)",
+                marker={"color": "#3C3C3C", "symbol": "line-ns-open", "size": 12, "line": {"width": 3}},
+                error_y={
+                    "type": "data", "symmetric": False, "array": (bd["KJI_upper"] - mid).tolist(),
+                    "arrayminus": (mid - bd["KJI_lower"]).tolist(), "color": "#3C3C3C", "thickness": 3, "width": 8,
+                },
+                customdata=np.stack([bd["KJI_lower"], bd["KJI_upper"]], axis=-1), text=names,
+                hovertemplate="%{text}<br>Bounds: [%{customdata[0]:.4f}, %{customdata[1]:.4f}]<extra></extra>",
+            )
+        )
+        corner_cols = [c for c in bd.columns if c.startswith("corner_KJI_")]
+        cx, cy, ct = [], [], []
+        for x, name in zip(xs, names):
+            for col in corner_cols:
+                cx.append(x)
+                cy.append(float(bd.loc[name, col]))
+                ct.append(f"{name}<br>{col.replace('corner_KJI_', '').replace('_', ' ')}")
+        fig.add_trace(
+            go.Scatter(
+                x=cx, y=cy, mode="markers", name="Region-level corners (all female / all male)",
+                marker={"color": "white", "symbol": "x-thin", "size": 9, "line": {"color": "#3C3C3C", "width": 1.5}},
+                text=ct, hovertemplate="%{text}<br>KJI: %{y:.4f}<extra></extra>",
+            )
+        )
+    if share_ranking_changed is not None:
+        n_draws = int(draws.groupby("corpus").size().min()) if not draws.empty else 0
+        fig.add_annotation(
+            x=0.0, y=1.0, xref="paper", yref="paper", xanchor="left", yanchor="bottom", yshift=6,
+            showarrow=False, align="left", name="ranking_change",
+            text=(
+                f"Cross-corpus KJI ordering differs from the observed ordering in "
+                f"{share_ranking_changed:.1%} of {n_draws:,} imputed draws"
+            ),
+        )
+    fig.update_yaxes(title="KJI", rangemode="tozero")
+    fig.update_xaxes(title="Corpus", tickvals=list(range(len(names))), ticktext=names, range=[-0.6, len(names) - 0.4])
+    notes = (BOUNDS_NOTE, POST_HOC_NOTE, SENSITIVITY_NOTE) if (bounds is not None or bootstrap is not None) else (SENSITIVITY_NOTE,)
+    _base_layout(fig, title="Unresolved gender proxy: observed, imputed and bounded KJI", height=540, notes=notes)
+    fig.update_layout(
+        margin={"t": 110, "r": 300},
+        legend={"orientation": "v", "x": 1.02, "xanchor": "left", "y": 1.0, "yanchor": "top", "font": {"size": 11}},
+    )
+    return fig
+
+
+POST_HOC_WINDOW_WEIGHTING = "year-normalised, 3-yr windows (post hoc)"  # = kratos_sensitivity.WINDOW_WEIGHTING
+
 SPEC_OPTION_ROWS = (
     ("lambda", 0.25, "λ = 0.25"),
     ("lambda", 0.5, "λ = 0.5"),
@@ -623,6 +731,10 @@ def specification_curve_figure(spec_table: pd.DataFrame, *, corpus: Optional[str
     x = list(range(1, len(avail) + 1))
     colors = [PRIMARY_COLOR if primary else "#4D4D4D" for primary in avail["is_primary"]]
     sizes = [14 if primary else 9 for primary in avail["is_primary"]]
+    post_hoc = avail["post_hoc"].astype(bool).tolist() if "post_hoc" in avail.columns else [False] * len(avail)
+    option_rows = SPEC_OPTION_ROWS + (
+        (("weighting", POST_HOC_WINDOW_WEIGHTING, "Weights: 3-yr windows (post hoc)"),) if any(post_hoc) else ()
+    )
 
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.62, 0.38], vertical_spacing=0.04)
     fig.add_trace(
@@ -631,7 +743,12 @@ def specification_curve_figure(spec_table: pd.DataFrame, *, corpus: Optional[str
             y=avail["KJI"],
             mode="markers",
             name="KJI by specification",
-            marker={"color": colors, "size": sizes, "line": {"color": "white", "width": 1}},
+            marker={
+                "color": colors,
+                "size": sizes,
+                "symbol": ["circle-open" if ph else "circle" for ph in post_hoc],
+                "line": {"color": [c if ph else "white" for c, ph in zip(colors, post_hoc)], "width": [2 if ph else 1 for ph in post_hoc]},
+            },
             error_y={
                 "type": "data",
                 "symmetric": False,
@@ -660,8 +777,8 @@ def specification_curve_figure(spec_table: pd.DataFrame, *, corpus: Optional[str
             text="Primary", showarrow=False, font={"color": PRIMARY_COLOR, "size": 12}, name="primary_label",
         )
 
-    labels = [label for _, _, label in SPEC_OPTION_ROWS]
-    for row_i, (field, value, label) in enumerate(SPEC_OPTION_ROWS):
+    labels = [label for _, _, label in option_rows]
+    for row_i, (field, value, label) in enumerate(option_rows):
         if field == "lambda":
             used = np.isclose(avail["lambda"].astype(float), float(value))
         else:
@@ -697,8 +814,16 @@ def specification_curve_figure(spec_table: pd.DataFrame, *, corpus: Optional[str
             text=f"{len(unavailable)} specifications unavailable (no publication-year column)",
             name="unavailable",
         )
+    if any(post_hoc):
+        fig.add_annotation(
+            x=0.0, y=1.0, xref="paper", yref="paper", xanchor="left", yanchor="bottom", yshift=4,
+            showarrow=False, font={"size": 11, "color": "#555555"},
+            text="Open markers: post hoc specifications (3-year windows for sparse years)",
+            name="post_hoc_legend",
+        )
     title = "Specification curve of KJI" + (f": {corpus}" if corpus else "")
-    _base_layout(fig, title=title, height=560, notes=(SENSITIVITY_NOTE,))
+    notes = (POST_HOC_NOTE, SENSITIVITY_NOTE) if any(post_hoc) else (SENSITIVITY_NOTE,)
+    _base_layout(fig, title=title, height=600 if any(post_hoc) else 560, notes=notes)
     fig.update_layout(margin={"l": 190})
     return fig
 

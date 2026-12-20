@@ -214,3 +214,40 @@ def test_run_sensitivity_post_hoc_outputs_are_aggregated(corpora):
         table = results[key]
         assert len(table) == len(corpora)
         assert not {"gender_category", "region", "group", "Cited by", "Year"} & set(table.columns)
+
+
+# ---------------------------------------------------------------------------
+# Figures
+# ---------------------------------------------------------------------------
+
+
+def test_bounds_figure_shows_ci_bounds_corners_and_notes(corpora):
+    from kratos_plots import BOUNDS_NOTE, POST_HOC_NOTE, imputation_bounds_figure
+
+    results = ks.run_sensitivity(corpora, B=20, post_hoc=True, bootstrap_B=50)
+    fig = imputation_bounds_figure(
+        results["imputation_draws"], results["imputation_summary"], bootstrap=results["bootstrap"],
+        bounds=results["bounds"], share_ranking_changed=results["imputation_share_ranking_changed"],
+    )
+    names = {t.name for t in fig.data}
+    assert "Observed KJI, resolved set (bootstrap 95% CI)" in names
+    assert "Bounds over assignments (outer)" in names
+    observed = next(t for t in fig.data if t.name.startswith("Observed"))
+    assert observed.error_y.array is not None
+    corners = next(t for t in fig.data if t.name.startswith("Region-level corners"))
+    assert len(corners.y) == 4 * len(corpora)
+    footnote = next(a for a in fig.layout.annotations if a.name == "footnote").text
+    assert BOUNDS_NOTE in footnote and POST_HOC_NOTE in footnote
+
+
+def test_spec_curve_figure_marks_post_hoc_specifications(corpora):
+    from kratos_plots import specification_curve_figure
+
+    table = ks.specification_curve(corpora["Corpus A"], B=10, post_hoc=True)
+    fig = specification_curve_figure(table, corpus="Corpus A")
+    symbols = list(fig.data[0].marker.symbol)
+    assert symbols.count("circle-open") == 6
+    assert any(t.name == "option: Weights: 3-yr windows (post hoc)" for t in fig.data)
+    assert any(a.name == "post_hoc_legend" for a in fig.layout.annotations)
+    plain = specification_curve_figure(ks.specification_curve(corpora["Corpus A"], B=10), corpus="Corpus A")
+    assert not any(t.name == "option: Weights: 3-yr windows (post hoc)" for t in plain.data)
