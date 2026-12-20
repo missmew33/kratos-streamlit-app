@@ -320,6 +320,78 @@ def lorenz_figure(weights: Iterable[object], concentration: Mapping[str, float])
     return _base_layout(fig, title="Citation concentration (Lorenz curve)", height=460)
 
 
+NULL_METRIC_LABELS: Dict[str, str] = {
+    "H_C_prime": "H′C",
+    "KCDI": "KCDI",
+    "P": "P",
+    "KJI": "KJI",
+}
+
+
+def null_distribution_figure(
+    draws: pd.DataFrame, summary: pd.DataFrame, metric: str, *, nbins: int = 60
+) -> go.Figure:
+    """Histogram of one metric's permutation null with the observed value and 2.5–97.5% range.
+
+    ``draws`` and ``summary`` are the outputs of
+    ``kratos_diagnostics.permutation_null_resolved`` and
+    ``kratos_diagnostics.summarise_permutation_null``; observed, null_p025,
+    null_p975 and null_median are read from the summary row of ``metric``.
+    """
+    if metric not in draws.columns:
+        raise ValueError(f"draws has no column {metric!r}")
+    rows = summary.loc[summary["metric"] == metric]
+    if rows.empty:
+        raise ValueError(f"summary has no row for metric {metric!r}")
+    row = rows.iloc[0]
+    observed = float(row["observed"])
+    p025 = float(row["null_p025"])
+    p975 = float(row["null_p975"])
+    median = float(row["null_median"])
+    label = NULL_METRIC_LABELS.get(metric, metric)
+    values = pd.to_numeric(draws[metric], errors="coerce").dropna()
+
+    fig = go.Figure()
+    fig.add_vrect(
+        x0=p025,
+        x1=p975,
+        fillcolor="rgba(127,127,127,0.18)",
+        line_width=0,
+        layer="below",
+        annotation_text="Null 2.5–97.5%",
+        annotation_position="top left",
+        name="null_range",
+    )
+    fig.add_trace(
+        go.Histogram(
+            x=values,
+            nbinsx=nbins,
+            name=f"Permutation null (B={len(values):,})",
+            marker={"color": "#56B4E9", "line": {"color": "white", "width": 0.5}},
+            hovertemplate=f"{label}: %{{x}}<br>Draws: %{{y}}<extra></extra>",
+        )
+    )
+    fig.add_vline(
+        x=median,
+        line={"color": NEUTRAL_COLOR, "dash": "dot", "width": 1.5},
+        name="null_median",
+    )
+    fig.add_vline(
+        x=observed,
+        line={"color": "#D55E00", "width": 3},
+        annotation_text=f"Observed = {observed:.3f}",
+        annotation_position="top right",
+        name="observed",
+    )
+    lo = min(float(values.min()) if not values.empty else observed, observed, p025)
+    hi = max(float(values.max()) if not values.empty else observed, observed, p975)
+    pad = (hi - lo) * 0.08 or 0.01
+    fig.update_xaxes(title=label, range=[lo - pad, hi + pad])
+    fig.update_yaxes(title="Permutation draws")
+    fig.update_layout(showlegend=False, bargap=0.02)
+    return _base_layout(fig, title=f"Permutation null distribution: {label}", height=340)
+
+
 def figure_to_bytes(fig: go.Figure, fmt: str) -> bytes:
     """Export a figure as PNG or SVG through kaleido (requires a Chrome/Chromium binary)."""
     fmt = fmt.lower()

@@ -17,11 +17,13 @@ import streamlit as st
 
 import app as base
 from kratos_diagnostics import (
+    NULL_METRICS,
     composition_diagnostics,
     null_snapshot,
     permutation_null_resolved,
     summarise_permutation_null,
 )
+from kratos_plots import null_distribution_figure
 
 
 st.set_page_config(page_title="KRATOS robustness", page_icon="K", layout="wide")
@@ -196,6 +198,16 @@ for upload in uploads:
         if col in display.columns:
             display[col] = pd.to_numeric(display[col], errors="coerce").round(4)
     st.dataframe(display, use_container_width=True, hide_index=True)
+
+    st.markdown("**Permutation null distributions**")
+    metric_columns = st.columns(2)
+    for i, metric in enumerate(NULL_METRICS):
+        with metric_columns[i % 2]:
+            base._render_figure(
+                null_distribution_figure(draws, summary, metric),
+                stem=f"{name}_kratos_null_{metric}",
+                key=f"null_{metric}_{name}",
+            )
 
     p_row = summary.loc[summary["metric"] == "P"].iloc[0]
     if p_row["null_position"] == "below 95% null range":

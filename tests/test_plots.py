@@ -11,6 +11,7 @@ import pytest
 import numpy as np
 
 from kratos_core import ALL_GROUPS, compute_citation_concentration, compute_kratos_fixed_g
+from kratos_diagnostics import NULL_METRICS, permutation_null_resolved, summarise_permutation_null
 from kratos_plots import (
     CELL_COLORS,
     CELL_LABELS,
@@ -21,6 +22,7 @@ from kratos_plots import (
     coverage_funnel_figure,
     lorenz_figure,
     lorenz_points,
+    null_distribution_figure,
     share_comparison_figure,
 )
 
@@ -153,3 +155,28 @@ def test_lorenz_figure_handles_zero_citations():
     weights = [0, 0, 0]
     fig = lorenz_figure(weights, compute_citation_concentration(weights))
     assert list(fig.data[1].y) == pytest.approx([0.0, 1 / 3, 2 / 3, 1.0])
+
+
+@pytest.mark.parametrize("metric", NULL_METRICS)
+def test_null_distribution_figure_values(corpus, metric):
+    observed, draws = permutation_null_resolved(corpus, B=300, seed=7)
+    summary = summarise_permutation_null(observed, draws)
+    row = summary.set_index("metric").loc[metric]
+
+    fig = null_distribution_figure(draws, summary, metric)
+    (hist,) = fig.data
+    assert list(hist.x) == pytest.approx(draws[metric].tolist())
+
+    shapes = {shape.name: shape for shape in fig.layout.shapes}
+    assert shapes["observed"].x0 == pytest.approx(row["observed"])
+    assert shapes["null_median"].x0 == pytest.approx(row["null_median"])
+    assert shapes["null_range"].x0 == pytest.approx(row["null_p025"])
+    assert shapes["null_range"].x1 == pytest.approx(row["null_p975"])
+    assert "justice" not in fig.layout.title.text.lower()
+
+
+def test_null_distribution_figure_rejects_unknown_metric(corpus):
+    observed, draws = permutation_null_resolved(corpus, B=50, seed=7)
+    summary = summarise_permutation_null(observed, draws)
+    with pytest.raises(ValueError):
+        null_distribution_figure(draws, summary, "H_D_prime")
