@@ -15,6 +15,8 @@ from kratos_plots import (
     COMPONENTS,
     CORPUS_COLORS,
     component_comparison_figure,
+    coverage_funnel_counts,
+    coverage_funnel_figure,
     share_comparison_figure,
 )
 
@@ -86,3 +88,28 @@ def test_component_comparison_figure_values(corpus):
     assert fig.data[0].marker.color == CORPUS_COLORS[0]
     assert not set(CORPUS_COLORS) & set(CELL_COLORS.values())
     assert "justice" not in fig.layout.title.text.lower()
+
+
+def test_coverage_funnel_counts_and_figure(corpus):
+    counts = coverage_funnel_counts(corpus)
+    assert counts == {
+        "total": 12,
+        "gender_resolved": 11,
+        "gender_and_geography_resolved": 10,
+        "g4": 10,
+    }
+    _, details = compute_kratos_fixed_g(corpus)
+    assert counts["g4"] == details["n_docs_resolved"]
+    assert counts["g4"] / counts["total"] == pytest.approx(details["demographic_coverage"])
+
+    fig = coverage_funnel_figure(counts)
+    (trace,) = fig.data
+    assert list(trace.x) == [12, 11, 10, 10]
+    assert trace.text[0] == "12 (100.0%)"
+    assert trace.text[-1] == "10 (83.3%)"
+
+
+def test_coverage_funnel_figure_handles_empty_corpus():
+    counts = {"total": 0, "gender_resolved": 0, "gender_and_geography_resolved": 0, "g4": 0}
+    fig = coverage_funnel_figure(counts)
+    assert list(fig.data[0].x) == [0, 0, 0, 0]

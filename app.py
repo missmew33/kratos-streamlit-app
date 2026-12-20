@@ -39,6 +39,8 @@ from kratos_core import (
 )
 from kratos_plots import (
     component_comparison_figure,
+    coverage_funnel_counts,
+    coverage_funnel_figure,
     figure_to_bytes,
     share_comparison_figure,
 )
@@ -468,6 +470,11 @@ def main() -> None:
         st.divider()
         st.subheader(name)
         _metric_row(details)
+        _render_figure(
+            coverage_funnel_figure(coverage_funnel_counts(enriched)),
+            stem=f"{name}_kratos_coverage_funnel",
+            key=f"funnel_{name}",
+        )
 
         c1, c2, c3 = st.columns(3)
         c1.metric("Citation Gini", f"{concentration['Gini']:.3f}")

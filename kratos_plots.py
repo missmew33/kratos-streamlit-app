@@ -21,7 +21,12 @@ from typing import Dict, Mapping
 import pandas as pd
 import plotly.graph_objects as go
 
-from kratos_core import ALL_GROUPS, G
+from kratos_core import (
+    ALL_GROUPS,
+    G,
+    SUBSTANTIVE_GENDER_STATES,
+    SUBSTANTIVE_REGION_STATES,
+)
 
 # Okabe-Ito colours, fixed per substantive cell for the whole application.
 CELL_COLORS: Dict[str, str] = {
@@ -161,6 +166,68 @@ def component_comparison_figure(summaries: pd.DataFrame) -> go.Figure:
     fig.update_yaxes(title="Value (0–1)", range=[0, 1.1], dtick=0.2)
     fig.update_xaxes(title="Component")
     return _base_layout(fig, title="KRATOS components by corpus")
+
+
+FUNNEL_STAGES = (
+    ("total", "All documents"),
+    ("gender_resolved", "Gender proxy resolved"),
+    ("gender_and_geography_resolved", "Gender proxy and geography resolved"),
+    ("g4", "G=4 analytical set"),
+)
+
+
+def coverage_funnel_counts(
+    enriched: pd.DataFrame,
+    *,
+    group_col: str = "group",
+    gender_col: str = "gender_category",
+    region_col: str = "region",
+) -> Dict[str, int]:
+    """Count records at each nested coverage stage of an enriched corpus.
+
+    ``enriched`` is the record-level output of the demographic layer
+    (``kratos_core.enrich_first_author_metadata`` or a KRATOS audit CSV). The
+    gender proxy stage keeps female/male; the geography stage additionally keeps
+    Global North/South; the last stage counts rows whose ``group`` is one of the
+    four substantive cells, i.e. the set that enters ``compute_kratos_fixed_g``.
+    With freshly enriched data the last two stages coincide by construction.
+    """
+    missing = {group_col, gender_col, region_col} - set(enriched.columns)
+    if missing:
+        raise ValueError(f"enriched is missing columns: {sorted(missing)}")
+    gender_ok = enriched[gender_col].isin(SUBSTANTIVE_GENDER_STATES)
+    region_ok = enriched[region_col].isin(SUBSTANTIVE_REGION_STATES)
+    return {
+        "total": int(len(enriched)),
+        "gender_resolved": int(gender_ok.sum()),
+        "gender_and_geography_resolved": int((gender_ok & region_ok).sum()),
+        "g4": int(enriched[group_col].isin(ALL_GROUPS).sum()),
+    }
+
+
+def coverage_funnel_figure(counts: Mapping[str, int]) -> go.Figure:
+    """Coverage funnel: total -> gender proxy resolved -> geography resolved -> G=4."""
+    missing = {key for key, _ in FUNNEL_STAGES} - set(counts)
+    if missing:
+        raise ValueError(f"counts is missing stages: {sorted(missing)}")
+    values = [int(counts[key]) for key, _ in FUNNEL_STAGES]
+    total = values[0]
+    text = [
+        f"{value:,} ({value / total:.1%})" if total else f"{value:,}" for value in values
+    ]
+    fig = go.Figure(
+        go.Funnel(
+            y=[label for _, label in FUNNEL_STAGES],
+            x=values,
+            text=text,
+            textinfo="text",
+            marker={"color": ["#4D4D4D", "#6E6E6E", "#8F8F8F", "#B0B0B0"]},
+            connector={"line": {"color": NEUTRAL_COLOR, "width": 1}},
+            hovertemplate="%{y}: %{x:,}<extra></extra>",
+        )
+    )
+    fig.update_yaxes(title=None)
+    return _base_layout(fig, title="Demographic metadata coverage", height=360)
 
 
 def figure_to_bytes(fig: go.Figure, fmt: str) -> bytes:
