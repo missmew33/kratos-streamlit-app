@@ -29,6 +29,7 @@ from kratos_diagnostics import (  # noqa: E402
 )
 from kratos_plots import (  # noqa: E402
     COMPONENTS,
+    imputation_bounds_figure,
     imputation_distribution_figure,
     lambda_sensitivity_figure,
     specification_curve_figure,
@@ -50,10 +51,14 @@ SPECS = {
     "Synthetic corpus A": (900, (0.38, 0.52, 0.10), (0.70, 0.24, 0.06), 1.0),
     "Synthetic corpus B": (600, (0.46, 0.44, 0.10), (0.48, 0.44, 0.08), 0.8),
     "Synthetic corpus C": (750, (0.30, 0.58, 0.12), (0.82, 0.12, 0.06), 1.3),
+    # Small corpus whose early publication years are sparse (exercises the post hoc
+    # 3-year windows of amendment 2026-12-20b).
+    "Synthetic corpus D": (110, (0.36, 0.40, 0.24), (0.62, 0.34, 0.04), 1.1),
 }
+SPARSE_EARLY_YEARS = {"Synthetic corpus D"}
 
 
-def synthetic_corpus(n: int, p_gender, p_region, scale: float, seed: int) -> pd.DataFrame:
+def synthetic_corpus(n: int, p_gender, p_region, scale: float, seed: int, *, sparse_early_years: bool = False) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     gender = rng.choice(GENDERS, size=n, p=p_gender)
     region = rng.choice(REGIONS, size=n, p=p_region)
@@ -61,7 +66,12 @@ def synthetic_corpus(n: int, p_gender, p_region, scale: float, seed: int) -> pd.
     cites = np.floor(rng.lognormal(mean=1.2, sigma=1.25, size=n) * boost * scale).astype(int)
     # Publication year with an age effect on citations, so the year-normalised
     # specifications of the sensitivity page differ from raw citations.
-    year = rng.integers(2012, 2025, size=n)
+    if sparse_early_years:
+        years = np.arange(2012, 2025)
+        p_year = np.arange(1, years.size + 1) ** 2.0
+        year = rng.choice(years, size=n, p=p_year / p_year.sum())
+    else:
+        year = rng.integers(2012, 2025, size=n)
     cites = np.floor(cites * (1 + (2024 - year) / 10)).astype(int)
     return pd.DataFrame(
         {
@@ -84,7 +94,7 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
 
     corpora = {
-        name: synthetic_corpus(n, pg, pr, scale, seed=20260831 + i)
+        name: synthetic_corpus(n, pg, pr, scale, seed=20260831 + i, sparse_early_years=name in SPARSE_EARLY_YEARS)
         for i, (name, (n, pg, pr, scale)) in enumerate(SPECS.items())
     }
     if args.csv_dir:
@@ -117,7 +127,9 @@ def main() -> None:
         save(null_distribution_figure(draws, summary, metric), f"5_null_{metric}")
     print(f"({first_name}; B={args.B})")
 
-    results = run_sensitivity(corpora, B=args.imputation_B, seed=20260831, weight_col="Cited by", year_col="Year")
+    results = run_sensitivity(
+        corpora, B=args.imputation_B, seed=20260831, weight_col="Cited by", year_col="Year", post_hoc=True
+    )
     save(lambda_sensitivity_figure(results["lambda"]), "6_sensitivity_lambda")
     save(
         imputation_distribution_figure(
@@ -128,7 +140,23 @@ def main() -> None:
         "7_sensitivity_imputation",
     )
     save(specification_curve_figure(results["specifications"][first_name], corpus=first_name), "8_specification_curve")
+    save(
+        imputation_bounds_figure(
+            results["imputation_draws"],
+            results["imputation_summary"],
+            bootstrap=results["bootstrap"],
+            bounds=results["bounds"],
+            share_ranking_changed=results["imputation_share_ranking_changed"],
+        ),
+        "9_post_hoc_imputation_bounds",
+    )
+    save(
+        specification_curve_figure(results["specifications"]["Synthetic corpus D"], corpus="Synthetic corpus D"),
+        "10_post_hoc_specification_curve",
+    )
     print("stability:", results["stability"])
+    print("post hoc spec changes:", results["post_hoc_multiverse_specifications_changing_ranking"])
+    print(results["sparse_years"].to_string(index=False))
     print(results["lambda_ranking"][["lambda", "ranking", "reversals_vs_previous"]].to_string(index=False))
 
 
