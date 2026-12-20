@@ -12,6 +12,9 @@ from kratos_core import ALL_GROUPS, compute_kratos_fixed_g
 from kratos_plots import (
     CELL_COLORS,
     CELL_LABELS,
+    COMPONENTS,
+    CORPUS_COLORS,
+    component_comparison_figure,
     share_comparison_figure,
 )
 
@@ -66,3 +69,20 @@ def test_share_comparison_figure_values(corpus):
 def test_share_comparison_figure_requires_core_columns():
     with pytest.raises(ValueError):
         share_comparison_figure(pd.DataFrame({"Group": ALL_GROUPS}))
+
+
+def test_component_comparison_figure_values(corpus):
+    summaries = []
+    for name, frame in {"Corpus A": corpus, "Corpus B": corpus.iloc[:6]}.items():
+        _, details = compute_kratos_fixed_g(frame)
+        summaries.append({"Corpus": name, **{c: details[c] for c in COMPONENTS}})
+    summaries = pd.DataFrame(summaries)
+
+    fig = component_comparison_figure(summaries)
+    assert [trace.name for trace in fig.data] == ["Corpus A", "Corpus B"]
+    for trace, (_, row) in zip(fig.data, summaries.iterrows()):
+        assert list(trace.y) == pytest.approx([row[c] for c in COMPONENTS])
+        assert list(trace.x) == ["H′D", "H′C", "P", "KCDI", "KJI"]
+    assert fig.data[0].marker.color == CORPUS_COLORS[0]
+    assert not set(CORPUS_COLORS) & set(CELL_COLORS.values())
+    assert "justice" not in fig.layout.title.text.lower()

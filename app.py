@@ -37,7 +37,11 @@ from kratos_core import (
     extract_first_author,
     extract_given_name,
 )
-from kratos_plots import figure_to_bytes, share_comparison_figure
+from kratos_plots import (
+    component_comparison_figure,
+    figure_to_bytes,
+    share_comparison_figure,
+)
 
 APP_VERSION = "2.3.0"
 _CC = coco.CountryConverter()
@@ -450,6 +454,11 @@ def main() -> None:
         for col in ["Coverage", "H_D_prime", "H_C_prime", "KCDI", "P", "R", "KJI", "Gini", "HHI", "Top10_share"]:
             display[col] = display[col].astype(float).round(4)
         st.dataframe(display, use_container_width=True, hide_index=True)
+        _render_figure(
+            component_comparison_figure(comparison),
+            stem="kratos_components_by_corpus",
+            key="components",
+        )
         st.caption(
             "Corpus ordering should be interpreted only after the common-window, matched-size, "
             "parameter, and unresolved-metadata sensitivity analyses used in the manuscript."

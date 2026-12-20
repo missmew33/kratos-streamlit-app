@@ -38,6 +38,20 @@ CELL_LABELS: Dict[str, str] = {
 }
 assert tuple(CELL_COLORS) == ALL_GROUPS, "Cell palette must follow ALL_GROUPS order"
 
+# Corpus colours (Paul Tol "muted"), deliberately disjoint from the cell palette
+# so that a corpus is never confused with a G=4 cell.
+CORPUS_COLORS = (
+    "#332288", "#88CCEE", "#117733", "#DDCC77", "#882255", "#44AA99", "#999933", "#AA4499",
+)
+COMPONENTS = ("H_D_prime", "H_C_prime", "P", "KCDI", "KJI")
+COMPONENT_LABELS: Dict[str, str] = {
+    "H_D_prime": "H′D",
+    "H_C_prime": "H′C",
+    "P": "P",
+    "KCDI": "KCDI",
+    "KJI": "KJI",
+}
+
 NEUTRAL_COLOR = "#7F7F7F"
 REFERENCE_COLOR = "#000000"
 FONT_FAMILY = "Arial, Helvetica, sans-serif"
@@ -113,6 +127,40 @@ def share_comparison_figure(group_table: pd.DataFrame) -> go.Figure:
     fig.update_yaxes(title="Share of resolved set", tickformat=".0%", range=[0, min(1.0, top * 1.2 + 0.02)])
     fig.update_xaxes(title="G=4 cell (first author)")
     return _base_layout(fig, title="Document and citation shares by G=4 cell")
+
+
+def component_comparison_figure(summaries: pd.DataFrame) -> go.Figure:
+    """Compare H′D, H′C, P, KCDI and KJI across loaded corpora.
+
+    ``summaries`` holds one row per corpus with a ``Corpus`` column and the
+    component columns taken from ``compute_kratos_fixed_g`` details (as built by
+    ``app._summary_record``). One bar group per component, one colour per corpus.
+    """
+    required = {"Corpus", *COMPONENTS}
+    missing = required - set(summaries.columns)
+    if missing:
+        raise ValueError(f"summaries is missing columns: {sorted(missing)}")
+
+    labels = [COMPONENT_LABELS[c] for c in COMPONENTS]
+    fig = go.Figure()
+    for i, (_, row) in enumerate(summaries.iterrows()):
+        values = [float(row[c]) for c in COMPONENTS]
+        color = CORPUS_COLORS[i % len(CORPUS_COLORS)]
+        fig.add_trace(
+            go.Bar(
+                name=str(row["Corpus"]),
+                x=labels,
+                y=values,
+                marker={"color": color},
+                text=[f"{value:.3f}" for value in values],
+                textposition="outside",
+                hovertemplate=f"{row['Corpus']}<br>%{{x}} = %{{y:.4f}}<extra></extra>",
+            )
+        )
+    fig.update_layout(barmode="group", bargap=0.2, bargroupgap=0.05)
+    fig.update_yaxes(title="Value (0–1)", range=[0, 1.1], dtick=0.2)
+    fig.update_xaxes(title="Component")
+    return _base_layout(fig, title="KRATOS components by corpus")
 
 
 def figure_to_bytes(fig: go.Figure, fmt: str) -> bytes:
