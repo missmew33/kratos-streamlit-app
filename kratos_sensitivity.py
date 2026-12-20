@@ -15,7 +15,8 @@ from typing import Dict, Iterator, Mapping, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
-from kratos_core import compute_kratos_fixed_g
+from kratos_core import _weighted_geometric_kcdi, compute_kratos_fixed_g
+from kratos_diagnostics import publication_year_normalised_weights
 
 # Fixed by docs/analysis_plan.md (2026-12-20).
 LAMBDA_GRID: Tuple[float, ...] = tuple(round(i / 10, 1) for i in range(11))
@@ -357,3 +358,192 @@ def ranking_stability_under_imputation(
     )
     share = changed / n_draws if n_draws else float("nan")
     return float(share), pair_table
+
+
+# ---------------------------------------------------------------------------
+# 3. Specification curve (multiverse)
+# ---------------------------------------------------------------------------
+
+MULTIVERSE_LAMBDAS: Tuple[float, ...] = (0.25, 0.5, 0.75)
+UNRESOLVED_OPTIONS: Tuple[str, ...] = ("exclude", "impute")
+WEIGHTING_OPTIONS: Tuple[str, ...] = ("raw citations", "year-normalised")
+PRIMARY_SPEC = {"lambda": PRIMARY_LAMBDA, "unresolved": "exclude", "weighting": "raw citations"}
+_YEAR_WEIGHT_COL = "_weight_year_normalised"
+
+
+def spec_label(lam: float, unresolved: str, weighting: str) -> str:
+    return f"λ={lam:g} | {unresolved} | {weighting}"
+
+
+def _weight_columns(
+    frame: pd.DataFrame, *, weight_col: str, year_col: Optional[str]
+) -> Tuple[pd.DataFrame, Dict[str, Optional[str]]]:
+    """Attach year-normalised weights when a usable publication-year column exists.
+
+    The complete corpus is the canonical frame D (locked ``mean`` denominator).
+    """
+    work = frame.copy()
+    columns: Dict[str, Optional[str]] = {"raw citations": weight_col, "year-normalised": None}
+    if year_col and year_col in work.columns and pd.to_numeric(work[year_col], errors="coerce").notna().any():
+        work[_YEAR_WEIGHT_COL] = publication_year_normalised_weights(
+            work,
+            work,
+            year_col=year_col,
+            canonical_weight_col=weight_col,
+            resolved_weight_col=weight_col,
+        )
+        columns["year-normalised"] = _YEAR_WEIGHT_COL
+    return work, columns
+
+
+def specification_curve(
+    frame: pd.DataFrame,
+    *,
+    B: int = IMPUTATION_B,
+    seed: int = SENSITIVITY_SEED,
+    group_col: str = "group",
+    weight_col: str = "Cited by",
+    year_col: Optional[str] = "Year",
+    lambdas: Sequence[float] = MULTIVERSE_LAMBDAS,
+) -> pd.DataFrame:
+    """KJI for every lambda x unresolved-treatment x weighting specification.
+
+    * exclude: ``compute_kratos_fixed_g`` on the resolved G=4 set;
+    * impute: the stratified gender imputation (same random numbers as
+      ``stratified_gender_sensitivity`` with this seed), reported as the median
+      and 2.5-97.5% range over B draws. Within each draw, lambda variants combine
+      that draw's H'D and H'C with the core KCDI function and KJI = KCDI * P, as
+      in ``compute_kratos_fixed_g`` (tested to match it).
+
+    Year-normalised specifications are marked unavailable when there is no
+    publication-year column.
+    """
+    work, weight_columns = _weight_columns(frame, weight_col=weight_col, year_col=year_col)
+    rows = []
+
+    def add(lam, unresolved, weighting, **values):
+        rows.append(
+            {
+                "specification": spec_label(lam, unresolved, weighting),
+                "lambda": float(lam),
+                "unresolved": unresolved,
+                "weighting": weighting,
+                "available": values.pop("available", True),
+                **values,
+                "is_primary": bool(
+                    np.isclose(lam, PRIMARY_SPEC["lambda"])
+                    and unresolved == PRIMARY_SPEC["unresolved"]
+                    and weighting == PRIMARY_SPEC["weighting"]
+                ),
+            }
+        )
+
+    # exclude
+    for weighting in WEIGHTING_OPTIONS:
+        wcol = weight_columns[weighting]
+        for lam in lambdas:
+            if wcol is None:
+                add(lam, "exclude", weighting, available=False, KJI=np.nan, KJI_p025=np.nan, KJI_p975=np.nan, KCDI=np.nan, P=np.nan)
+                continue
+            _, d = compute_kratos_fixed_g(work, group_col=group_col, weight_col=wcol, lambda_param=float(lam))
+            add(lam, "exclude", weighting, KJI=d["KJI"], KJI_p025=d["KJI"], KJI_p975=d["KJI"], KCDI=d["KCDI"], P=d["P"])
+
+    # impute (common random numbers across lambda and weighting)
+    available = {w: c for w, c in weight_columns.items() if c is not None}
+    draws: Dict[Tuple[str, float], list] = {(w, float(lam)): [] for w in available for lam in lambdas}
+    draws_kcdi: Dict[Tuple[str, float], list] = {key: [] for key in draws}
+    draws_p: Dict[str, list] = {w: [] for w in available}
+    rng = np.random.default_rng(seed)
+    probabilities = _stratified_gender_probabilities(work)
+    for _, gender in _iter_imputed_gender(work, probabilities, B, rng):
+        imputed = work.assign(group_sensitivity=gender.astype(str) + " x " + work["region"].astype(str))
+        for weighting, wcol in available.items():
+            _, d = compute_kratos_fixed_g(imputed, group_col="group_sensitivity", weight_col=wcol)
+            draws_p[weighting].append(d["P"])
+            for lam in lambdas:
+                kcdi = _weighted_geometric_kcdi(d["H_D_prime"], d["H_C_prime"], float(lam)) if d["n_docs"] > 0 else 0.0
+                draws_kcdi[(weighting, float(lam))].append(kcdi)
+                draws[(weighting, float(lam))].append(kcdi * d["P"])
+    for weighting in WEIGHTING_OPTIONS:
+        for lam in lambdas:
+            key = (weighting, float(lam))
+            if key not in draws:
+                add(lam, "impute", weighting, available=False, KJI=np.nan, KJI_p025=np.nan, KJI_p975=np.nan, KCDI=np.nan, P=np.nan)
+                continue
+            kji = np.asarray(draws[key], dtype=float)
+            add(
+                lam, "impute", weighting,
+                KJI=float(np.median(kji)),
+                KJI_p025=float(np.quantile(kji, 0.025)),
+                KJI_p975=float(np.quantile(kji, 0.975)),
+                KCDI=float(np.median(draws_kcdi[key])),
+                P=float(np.median(draws_p[weighting])),
+            )
+    out = pd.DataFrame(rows)
+    out.insert(0, "B", int(B))
+    return out
+
+
+def multiverse_ranking(spec_tables: Mapping[str, pd.DataFrame]) -> pd.DataFrame:
+    """Cross-corpus KJI ranking per specification and reversals versus primary."""
+    long = pd.concat([t.assign(corpus=name) for name, t in spec_tables.items()], ignore_index=True)
+    long = long[long["available"]]
+    primary_rows = long[long["is_primary"]]
+    primary = dict(zip(primary_rows["corpus"], primary_rows["KJI"]))
+    rows = []
+    for spec, sub in long.groupby("specification", sort=False):
+        values = dict(zip(sub["corpus"], sub["KJI"]))
+        if set(values) != set(primary):
+            continue
+        rev = reversed_pairs(values, primary)
+        rows.append(
+            {
+                "specification": spec,
+                "lambda": float(sub["lambda"].iloc[0]),
+                "unresolved": sub["unresolved"].iloc[0],
+                "weighting": sub["weighting"].iloc[0],
+                "ranking": ranking_label(values),
+                "same_as_primary": not rev,
+                "reversals_vs_primary": _pairs_text(rev),
+                "is_primary": bool(sub["is_primary"].iloc[0]),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def ordering_stability(
+    lambda_ranks: pd.DataFrame,
+    imputation_share_changed: float,
+    multiverse_ranks: pd.DataFrame,
+    *,
+    lambda_range: Tuple[float, float] = (0.25, 0.75),
+    imputation_threshold: float = 0.95,
+) -> Dict[str, object]:
+    """Apply the planned definition of a stable cross-corpus ordering.
+
+    Stable only if (1) the ranking equals the primary ranking for every grid lambda
+    in ``lambda_range``; (2) it equals the observed ranking in at least
+    ``imputation_threshold`` of the imputed draws; (3) it equals the primary
+    ranking in every available multiverse specification.
+    """
+    lo, hi = lambda_range
+    in_range = lambda_ranks[(lambda_ranks["lambda"] >= lo - 1e-12) & (lambda_ranks["lambda"] <= hi + 1e-12)]
+    lambda_fail = in_range.loc[~in_range["same_as_primary"], "lambda"].tolist()
+    lambda_outside = lambda_ranks.loc[
+        ~lambda_ranks["same_as_primary"] & ~lambda_ranks["lambda"].isin(in_range["lambda"]), "lambda"
+    ].tolist()
+    imputation_ok = (1.0 - imputation_share_changed) >= imputation_threshold
+    multiverse_fail = multiverse_ranks.loc[~multiverse_ranks["same_as_primary"], "specification"].tolist()
+    checks = {
+        "lambda_stable": not lambda_fail,
+        "imputation_stable": bool(imputation_ok),
+        "multiverse_stable": not multiverse_fail,
+    }
+    return {
+        "stable": all(checks.values()),
+        **checks,
+        "lambda_values_changing_ranking": lambda_fail,
+        "lambda_values_changing_ranking_outside_range": lambda_outside,
+        "imputation_share_ranking_preserved": 1.0 - imputation_share_changed,
+        "multiverse_specifications_changing_ranking": multiverse_fail,
+    }

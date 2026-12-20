@@ -594,6 +594,113 @@ def imputation_distribution_figure(
     return fig
 
 
+SPEC_OPTION_ROWS = (
+    ("lambda", 0.25, "λ = 0.25"),
+    ("lambda", 0.5, "λ = 0.5"),
+    ("lambda", 0.75, "λ = 0.75"),
+    ("unresolved", "exclude", "Unresolved: exclude"),
+    ("unresolved", "impute", "Unresolved: impute"),
+    ("weighting", "raw citations", "Weights: raw citations"),
+    ("weighting", "year-normalised", "Weights: year-normalised"),
+)
+
+
+def specification_curve_figure(spec_table: pd.DataFrame, *, corpus: Optional[str] = None) -> go.Figure:
+    """Specification curve: KJI per specification, sorted, primary highlighted.
+
+    ``spec_table`` is ``kratos_sensitivity.specification_curve`` output for one
+    corpus. The upper panel shows KJI (imputed specifications with their
+    2.5-97.5% range over draws); the lower panel marks the options of each
+    specification. Unavailable specifications are listed in a note.
+    """
+    required = {"specification", "lambda", "unresolved", "weighting", "available", "KJI", "KJI_p025", "KJI_p975", "is_primary"}
+    missing = required - set(spec_table.columns)
+    if missing:
+        raise ValueError(f"spec_table is missing columns: {sorted(missing)}")
+    avail = spec_table[spec_table["available"]].sort_values(["KJI", "specification"]).reset_index(drop=True)
+    x = list(range(1, len(avail) + 1))
+    colors = [PRIMARY_COLOR if primary else "#4D4D4D" for primary in avail["is_primary"]]
+    sizes = [14 if primary else 9 for primary in avail["is_primary"]]
+
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.62, 0.38], vertical_spacing=0.04)
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=avail["KJI"],
+            mode="markers",
+            name="KJI by specification",
+            marker={"color": colors, "size": sizes, "line": {"color": "white", "width": 1}},
+            error_y={
+                "type": "data",
+                "symmetric": False,
+                "array": (avail["KJI_p975"] - avail["KJI"]).tolist(),
+                "arrayminus": (avail["KJI"] - avail["KJI_p025"]).tolist(),
+                "color": "#9A9A9A",
+                "thickness": 1.2,
+                "width": 3,
+            },
+            customdata=avail[["specification"]].to_numpy(),
+            hovertemplate="%{customdata[0]}<br>KJI = %{y:.4f}<extra></extra>",
+            showlegend=False,
+        ),
+        row=1,
+        col=1,
+    )
+    primary = avail[avail["is_primary"]]
+    if not primary.empty:
+        px_ = int(primary.index[0]) + 1
+        fig.add_hline(
+            y=float(primary["KJI"].iloc[0]), line={"color": PRIMARY_COLOR, "dash": "dot", "width": 1},
+            row=1, col=1, name="primary_kji",
+        )
+        fig.add_annotation(
+            x=px_, y=float(primary["KJI"].iloc[0]), xref="x", yref="y", yshift=14,
+            text="Primary", showarrow=False, font={"color": PRIMARY_COLOR, "size": 12}, name="primary_label",
+        )
+
+    labels = [label for _, _, label in SPEC_OPTION_ROWS]
+    for row_i, (field, value, label) in enumerate(SPEC_OPTION_ROWS):
+        if field == "lambda":
+            used = np.isclose(avail["lambda"].astype(float), float(value))
+        else:
+            used = (avail[field] == value).to_numpy()
+        fig.add_trace(
+            go.Scatter(
+                x=x,
+                y=[label] * len(x),
+                mode="markers",
+                marker={
+                    "color": [
+                        (PRIMARY_COLOR if p else "#3C3C3C") if u else "#E5E5E5"
+                        for u, p in zip(used, avail["is_primary"])
+                    ],
+                    "size": 9,
+                    "symbol": "circle",
+                },
+                hoverinfo="skip",
+                showlegend=False,
+                name=f"option: {label}",
+            ),
+            row=2,
+            col=1,
+        )
+    fig.update_yaxes(title="KJI", row=1, col=1)
+    fig.update_yaxes(categoryorder="array", categoryarray=labels[::-1], row=2, col=1, title=None)
+    fig.update_xaxes(title="Specification (sorted by KJI)", dtick=1, row=2, col=1)
+    unavailable = spec_table.loc[~spec_table["available"], "specification"].tolist()
+    if unavailable:
+        fig.add_annotation(
+            x=1.0, y=1.0, xref="paper", yref="paper", xanchor="right", yanchor="bottom", yshift=4,
+            showarrow=False, font={"size": 11, "color": "#555555"},
+            text=f"{len(unavailable)} specifications unavailable (no publication-year column)",
+            name="unavailable",
+        )
+    title = "Specification curve of KJI" + (f": {corpus}" if corpus else "")
+    _base_layout(fig, title=title, height=560, notes=(SENSITIVITY_NOTE,))
+    fig.update_layout(margin={"l": 190})
+    return fig
+
+
 STATIC_EXPORT_UNAVAILABLE_MESSAGE = (
     "PNG/SVG download is unavailable on this server because the static image "
     "exporter (kaleido) could not find Chrome/Chromium. Use the camera icon in the "

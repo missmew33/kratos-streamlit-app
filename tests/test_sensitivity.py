@@ -251,3 +251,95 @@ def test_imputation_figure_values(corpora):
     assert list(observed.y) == pytest.approx(summary["observed_KJI"].tolist())
     note = [a.text for a in fig.layout.annotations if a.name == "ranking_change"][0]
     assert f"{share:.1%} of 20 imputed draws" in note
+
+
+# ---------------------------------------------------------------------------
+# 3. Specification curve (multiverse) and stability verdict
+# ---------------------------------------------------------------------------
+
+
+def test_specification_curve_primary_and_exclusion_reproduce_core():
+    df = synthetic_audit(300, 9)
+    spec = ks.specification_curve(df, B=25, seed=20260831)
+    assert len(spec) == 12 and spec["available"].all()
+    assert spec["is_primary"].sum() == 1
+    primary = spec[spec["is_primary"]].iloc[0]
+    assert (primary["lambda"], primary["unresolved"], primary["weighting"]) == (0.5, "exclude", "raw citations")
+    _, details = compute_kratos_fixed_g(df)
+    assert primary["KJI"] == pytest.approx(details["KJI"], abs=1e-15)
+
+    from kratos_diagnostics import publication_year_normalised_weights
+
+    weighted = df.assign(w=publication_year_normalised_weights(df, df))
+    for lam in (0.25, 0.75):
+        _, d = compute_kratos_fixed_g(weighted, weight_col="w", lambda_param=lam)
+        row = spec[(spec["lambda"] == lam) & (spec["unresolved"] == "exclude") & (spec["weighting"] == "year-normalised")]
+        assert row["KJI"].iloc[0] == pytest.approx(d["KJI"], abs=1e-15)
+    assert (spec["KJI"] <= spec["KCDI"] + 1e-12).all()
+
+
+def test_specification_curve_imputation_matches_direct_core_calls():
+    df = synthetic_audit(200, 4)
+    B, seed = 15, 20260831
+    spec = ks.specification_curve(df, B=B, seed=seed)
+
+    # Same random numbers as the moved stratified procedure at lambda=0.5, raw weights.
+    draws, _ = ks.stratified_gender_sensitivity(df, B=B, seed=seed, weight_col="Cited by")
+    row = spec[(spec["lambda"] == 0.5) & (spec["unresolved"] == "impute") & (spec["weighting"] == "raw citations")].iloc[0]
+    assert row["KJI"] == pytest.approx(draws["KJI"].median(), abs=1e-15)
+
+    # Lambda variants equal direct compute_kratos_fixed_g calls on each imputed draw.
+    rng = np.random.default_rng(seed)
+    probs = ks._stratified_gender_probabilities(df)
+    direct = {0.25: [], 0.75: []}
+    for _, gender in ks._iter_imputed_gender(df, probs, B, rng):
+        imputed = df.assign(g=gender.astype(str) + " x " + df["region"].astype(str))
+        for lam in direct:
+            direct[lam].append(compute_kratos_fixed_g(imputed, group_col="g", lambda_param=lam)[1]["KJI"])
+    for lam, values in direct.items():
+        row = spec[(spec["lambda"] == lam) & (spec["unresolved"] == "impute") & (spec["weighting"] == "raw citations")].iloc[0]
+        assert row["KJI"] == pytest.approx(np.median(values), abs=1e-12)
+        assert row["KJI_p025"] == pytest.approx(np.quantile(values, 0.025), abs=1e-12)
+
+
+def test_specification_curve_is_reproducible_and_marks_missing_year():
+    df = synthetic_audit(150, 2)
+    a = ks.specification_curve(df, B=10, seed=20260831)
+    b = ks.specification_curve(df, B=10, seed=20260831)
+    pd.testing.assert_frame_equal(a, b)
+    no_year = ks.specification_curve(df.drop(columns="Year"), B=10, seed=20260831)
+    assert (~no_year["available"]).sum() == 6
+    assert (no_year.loc[~no_year["available"], "weighting"] == "year-normalised").all()
+
+
+def test_ordering_stability_applies_plan_definition():
+    lam = pd.DataFrame({"lambda": [0.0, 0.3, 0.5, 0.7, 1.0], "same_as_primary": [False, True, True, True, True]})
+    multi = pd.DataFrame({"specification": ["p", "q"], "same_as_primary": [True, True]})
+    verdict = ks.ordering_stability(lam, 0.03, multi)
+    assert verdict["stable"] and verdict["lambda_values_changing_ranking_outside_range"] == [0.0]
+    assert not ks.ordering_stability(lam, 0.06, multi)["stable"]  # only 94% of draws preserve it
+    lam.loc[1, "same_as_primary"] = False
+    verdict = ks.ordering_stability(lam, 0.0, multi)
+    assert not verdict["lambda_stable"] and verdict["lambda_values_changing_ranking"] == [0.3]
+
+
+def test_multiverse_ranking_and_figure(corpora):
+    from kratos_plots import specification_curve_figure
+
+    tables = {name: ks.specification_curve(frame, B=10, seed=20260831) for name, frame in corpora.items()}
+    ranks = ks.multiverse_ranking(tables)
+    assert len(ranks) == 12 and ranks["is_primary"].sum() == 1
+    assert ranks.loc[ranks["is_primary"], "same_as_primary"].all()
+
+    spec = tables["Corpus A"]
+    fig = specification_curve_figure(spec, corpus="Corpus A")
+    top = fig.data[0]
+    assert list(top.y) == pytest.approx(sorted(spec["KJI"]))
+    assert list(top.x) == list(range(1, 13))
+    primary_pos = top.marker.color.index("#D55E00")
+    assert top.y[primary_pos] == pytest.approx(spec.loc[spec["is_primary"], "KJI"].iloc[0])
+    options = fig.data[1:]
+    assert len(options) == 7
+    # every specification uses exactly one lambda, one unresolved option and one weighting
+    used = np.array([[c != "#E5E5E5" for c in t.marker.color] for t in options])
+    assert (used[:3].sum(axis=0) == 1).all() and (used[3:5].sum(axis=0) == 1).all() and (used[5:].sum(axis=0) == 1).all()
