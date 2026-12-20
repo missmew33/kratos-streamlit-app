@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -251,3 +252,70 @@ def test_spec_curve_figure_marks_post_hoc_specifications(corpora):
     assert any(a.name == "post_hoc_legend" for a in fig.layout.annotations)
     plain = specification_curve_figure(ks.specification_curve(corpora["Corpus A"], B=10), corpus="Corpus A")
     assert not any(t.name == "option: Weights: 3-yr windows (post hoc)" for t in plain.data)
+
+
+# ---------------------------------------------------------------------------
+# Review adjustments: sparse after windowing, pairwise bootstrap, toggle default
+# ---------------------------------------------------------------------------
+
+
+def test_sparse_after_windowing_is_reported():
+    frame = pd.DataFrame(
+        {
+            "Year": [2010] * 1 + [2011] * 1 + [2012] * 1 + [2014] * 2 + [2015] * 6 + [2016] * 6,
+            "Cited by": 1,
+        }
+    )
+    table = ks.sparse_year_table({"x": frame, "none": synthetic_audit(600, 11)}).set_index("corpus")
+    assert table.loc["x", "sparse_years"] == "2010, 2011, 2012, 2014"
+    # 2010: {2010, 2011} = 2 docs; 2011: 3 docs; 2012: 2 docs ({2011, 2012}); 2014: 8 docs.
+    assert table.loc["x", "sparse_after_windowing"] == "2010, 2011, 2012"
+    assert table.loc["x", "n_sparse_after_windowing"] == 3
+    assert table.loc["none", "n_sparse_years"] == 0 and table.loc["none", "n_sparse_after_windowing"] == 0
+
+
+def test_bootstrap_draws_replay_bootstrap_observed(corpora):
+    frame = corpora["Corpus A"]
+    groups, cites = ks._resolved_codes(frame, "group", "Cited by")
+    seed = np.random.SeedSequence(20260831, spawn_key=(0, 0))
+    draws = ks.bootstrap_kji_draws(groups, cites, B=300, seed=seed)
+    ref = bootstrap_observed(groups, cites, B=300, lam=0.5, seed=seed, stats=("KJI",))["KJI"]
+    assert np.percentile(draws, 2.5) == ref["boot_q025"]
+    assert np.percentile(draws, 97.5) == ref["boot_q975"]
+    assert np.median(draws) == ref["boot_median"]
+
+
+def test_bootstrap_pairwise_shares_and_intervals(corpora):
+    pairs = ks.bootstrap_pairwise(corpora, B=300)
+    assert len(pairs) == 3
+    primary = ks.bootstrap_primary(corpora, B=300).set_index("corpus")["observed_KJI"]
+    for row in pairs.itertuples():
+        assert primary[row.corpus_higher_observed] >= primary[row.corpus_lower_observed]
+        assert row.observed_difference == pytest.approx(
+            primary[row.corpus_higher_observed] - primary[row.corpus_lower_observed], abs=1e-12
+        )
+        assert 0.0 <= row.share_draws_order_maintained <= 1.0
+        assert row.ci95_low_difference <= row.ci95_high_difference
+    again = ks.bootstrap_pairwise(dict(reversed(list(corpora.items()))), B=300)
+    key = ["corpus_higher_observed", "corpus_lower_observed"]
+    pd.testing.assert_frame_equal(
+        pairs.sort_values(key).reset_index(drop=True), again.sort_values(key).reset_index(drop=True)
+    )
+
+
+def test_identical_corpora_are_not_reported_as_ordered():
+    frame = synthetic_audit(300, 4)
+    pairs = ks.bootstrap_pairwise({"X": frame, "Y": frame.copy()}, B=200)
+    row = pairs.iloc[0]
+    assert row["observed_tie"]
+    # Independent samples of the same corpus: neither order dominates.
+    assert 0.2 < row["share_draws_order_maintained"] < 0.8
+    assert row["ci95_low_difference"] < 0 < row["ci95_high_difference"]
+
+
+def test_post_hoc_toggle_is_off_by_default():
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "pages" / "4_Sensitivity.py"), default_timeout=60).run()
+    toggle = next(t for t in at.toggle if t.label == "Include post hoc analyses")
+    assert toggle.value is False

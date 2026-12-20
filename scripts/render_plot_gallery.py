@@ -157,6 +157,7 @@ def main() -> None:
     print("stability:", results["stability"])
     print("post hoc spec changes:", results["post_hoc_multiverse_specifications_changing_ranking"])
     print(results["sparse_years"].to_string(index=False))
+    print(results["bootstrap_pairs"].round(4).to_string(index=False))
     print(results["lambda_ranking"][["lambda", "ranking", "reversals_vs_previous"]].to_string(index=False))
 
 
