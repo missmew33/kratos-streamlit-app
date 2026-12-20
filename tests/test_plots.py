@@ -13,6 +13,8 @@ import numpy as np
 from kratos_core import ALL_GROUPS, compute_citation_concentration, compute_kratos_fixed_g
 from kratos_diagnostics import NULL_METRICS, permutation_null_resolved, summarise_permutation_null
 from kratos_plots import (
+    GENDER_PROXY_NOTE,
+    NULL_BASELINE_NOTE,
     CELL_COLORS,
     CELL_LABELS,
     COMPONENTS,
@@ -205,3 +207,35 @@ def test_null_distribution_figure_rejects_unknown_metric(corpus):
     summary = summarise_permutation_null(observed, draws)
     with pytest.raises(ValueError):
         null_distribution_figure(draws, summary, "H_D_prime")
+
+
+def _footnote(fig) -> str:
+    notes = [a.text for a in fig.layout.annotations if a.name == "footnote"]
+    assert len(notes) == 1
+    return notes[0]
+
+
+def test_every_figure_states_gender_is_a_proxy(corpus):
+    table, details = compute_kratos_fixed_g(corpus)
+    summaries = pd.DataFrame([{"Corpus": "A", **{c: details[c] for c in COMPONENTS}}])
+    weights = corpus["Cited by"]
+    observed, draws = permutation_null_resolved(corpus, B=50, seed=1)
+    summary = summarise_permutation_null(observed, draws)
+    figures = [
+        share_comparison_figure(table),
+        component_comparison_figure(summaries),
+        coverage_funnel_figure(coverage_funnel_counts(corpus)),
+        lorenz_figure(weights, compute_citation_concentration(weights)),
+        *(null_distribution_figure(draws, summary, m) for m in NULL_METRICS),
+    ]
+    for fig in figures:
+        assert GENDER_PROXY_NOTE in _footnote(fig)
+
+
+def test_null_figures_state_baseline_is_not_a_confidence_interval(corpus):
+    observed, draws = permutation_null_resolved(corpus, B=50, seed=1)
+    summary = summarise_permutation_null(observed, draws)
+    for metric in NULL_METRICS:
+        note = _footnote(null_distribution_figure(draws, summary, metric))
+        assert "Conditional diagnostic baseline, not a confidence interval" in note
+        assert NULL_BASELINE_NOTE in note

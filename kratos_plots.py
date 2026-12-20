@@ -16,7 +16,7 @@ Visual conventions
 
 from __future__ import annotations
 
-from typing import Dict, Iterable, Mapping, Tuple
+from typing import Dict, Iterable, Mapping, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -58,20 +58,46 @@ COMPONENT_LABELS: Dict[str, str] = {
     "KJI": "KJI",
 }
 
+GENDER_PROXY_NOTE = "Gender is a metadata-derived proxy, not self-identified gender."
+NULL_BASELINE_NOTE = "Conditional diagnostic baseline, not a confidence interval."
+
 NEUTRAL_COLOR = "#7F7F7F"
 REFERENCE_COLOR = "#000000"
 FONT_FAMILY = "Arial, Helvetica, sans-serif"
 
 
-def _base_layout(fig: go.Figure, *, title: str, height: int = 420) -> go.Figure:
+def _base_layout(
+    fig: go.Figure,
+    *,
+    title: str,
+    height: int = 420,
+    notes: Sequence[str] = (GENDER_PROXY_NOTE,),
+) -> go.Figure:
+    """Shared style; ``notes`` are printed as a footnote under the x-axis title."""
+    footnote_px = 18 * len(notes)
     fig.update_layout(
         title={"text": title, "x": 0.01, "xanchor": "left", "xref": "container"},
         template="plotly_white",
         font={"family": FONT_FAMILY, "size": 13},
-        height=height,
-        margin={"l": 60, "r": 30, "t": 70, "b": 60},
+        height=height + footnote_px,
+        margin={"l": 60, "r": 30, "t": 70, "b": 60 + footnote_px},
         legend={"orientation": "h", "yanchor": "bottom", "y": 1.0, "xanchor": "right", "x": 1.0},
     )
+    if notes:
+        fig.add_annotation(
+            x=0.0,
+            y=0.0,
+            xref="paper",
+            yref="paper",
+            xanchor="left",
+            yanchor="top",
+            yshift=-58,
+            showarrow=False,
+            align="left",
+            font={"size": 11, "color": "#555555"},
+            text="<br>".join(f"Note: {note}" for note in notes),
+            name="footnote",
+        )
     return fig
 
 
@@ -131,7 +157,7 @@ def share_comparison_figure(group_table: pd.DataFrame) -> go.Figure:
     top = max(doc_share + citation_share + [reference])
     fig.update_layout(barmode="group", bargap=0.25, bargroupgap=0.08)
     fig.update_yaxes(title="Share of resolved set", tickformat=".0%", range=[0, min(1.0, top * 1.2 + 0.02)])
-    fig.update_xaxes(title="G=4 cell (first author)")
+    fig.update_xaxes(title="G=4 cell (first author: gender proxy × region)")
     return _base_layout(fig, title="Document and citation shares by G=4 cell")
 
 
@@ -260,7 +286,17 @@ def coverage_funnel_figure(counts: Mapping[str, int]) -> go.Figure:
                 hovertemplate=f"Excluded — {reason}: %{{x:,}}<extra></extra>",
             )
         )
-    fig.update_layout(barmode="stack", bargap=0.35)
+    excluded_total = total - int(counts["g4"])
+    fig.add_annotation(
+        x=excluded_total,
+        y=rows[2],
+        xanchor="left",
+        xshift=6,
+        showarrow=False,
+        text=f"{label(excluded_total)} excluded",
+        name="excluded_total",
+    )
+    fig.update_layout(barmode="stack", bargap=0.35, legend={"traceorder": "normal"})
     fig.update_yaxes(categoryorder="array", categoryarray=rows[::-1], title=None)
     fig.update_xaxes(title="Documents", rangemode="tozero")
     return _base_layout(fig, title="Demographic metadata coverage", height=380)
@@ -435,7 +471,12 @@ def null_distribution_figure(
     pad = (hi - lo) * 0.08 or 0.01
     fig.update_xaxes(title=label, range=[lo - pad, hi + pad])
     fig.update_yaxes(title="Permutation draws")
-    _base_layout(fig, title=f"Permutation null distribution: {label}", height=360)
+    _base_layout(
+        fig,
+        title=f"Permutation null distribution: {label}",
+        height=360,
+        notes=(NULL_BASELINE_NOTE, GENDER_PROXY_NOTE),
+    )
     fig.update_layout(showlegend=False, bargap=0.02, margin={"t": 100})
     return fig
 
