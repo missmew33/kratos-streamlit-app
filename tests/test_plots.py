@@ -8,7 +8,10 @@ outputs the application displays.
 import pandas as pd
 import pytest
 
+import kaleido
 import numpy as np
+from kaleido.errors import ChromeNotFoundError
+from streamlit.testing.v1 import AppTest
 
 from kratos_core import ALL_GROUPS, compute_citation_concentration, compute_kratos_fixed_g
 from kratos_diagnostics import NULL_METRICS, permutation_null_resolved, summarise_permutation_null
@@ -26,6 +29,7 @@ from kratos_plots import (
     lorenz_points,
     null_distribution_figure,
     share_comparison_figure,
+    static_export_available,
 )
 
 
@@ -239,3 +243,39 @@ def test_null_figures_state_baseline_is_not_a_confidence_interval(corpus):
         note = _footnote(null_distribution_figure(draws, summary, metric))
         assert "Conditional diagnostic baseline, not a confidence interval" in note
         assert NULL_BASELINE_NOTE in note
+
+
+@pytest.fixture()
+def kaleido_without_chrome(monkeypatch):
+    """Simulate kaleido failing to find Chrome, as on a server without a browser."""
+
+    def no_chrome(*args, **kwargs):
+        raise ChromeNotFoundError("Chrome not found (simulated)")
+
+    monkeypatch.setattr(kaleido, "calc_fig_sync", no_chrome)
+
+
+def test_static_export_unavailable_without_chrome(kaleido_without_chrome):
+    assert static_export_available() is False
+
+
+def _render_one_figure():
+    import pandas as pd
+
+    import app
+    from kratos_core import compute_kratos_fixed_g
+    from kratos_plots import share_comparison_figure
+
+    app._static_export_available.clear()
+    frame = pd.DataFrame({"group": ["female x Global North", "male x Global South"], "Cited by": [3, 1]})
+    table, _ = compute_kratos_fixed_g(frame)
+    app._render_figure(share_comparison_figure(table), stem="test", key="test")
+    app._static_export_available.clear()
+
+
+def test_render_figure_shows_info_instead_of_failing_without_chrome(kaleido_without_chrome):
+    at = AppTest.from_function(_render_one_figure, default_timeout=30).run()
+    assert not at.exception
+    assert len(at.info) == 1
+    assert "camera icon" in at.info[0].value
+    assert len(at.get("download_button")) == 0

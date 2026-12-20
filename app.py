@@ -38,12 +38,14 @@ from kratos_core import (
     extract_given_name,
 )
 from kratos_plots import (
+    STATIC_EXPORT_UNAVAILABLE_MESSAGE,
     component_comparison_figure,
     coverage_funnel_counts,
     coverage_funnel_figure,
     figure_to_bytes,
     lorenz_figure,
     share_comparison_figure,
+    static_export_available,
 )
 
 APP_VERSION = "2.3.0"
@@ -306,13 +308,28 @@ def _snapshot(
     return json.dumps(payload, indent=2, ensure_ascii=False)
 
 
+@st.cache_resource(show_spinner=False)
+def _static_export_available() -> bool:
+    """Probe kaleido once per server process."""
+    return static_export_available()
+
+
 def _render_figure(fig, *, stem: str, key: str) -> None:
     """Show a Plotly figure with PNG and SVG download buttons.
 
-    The static export runs only when a button is pressed (kaleido needs a
-    Chrome/Chromium binary), so rendering the page never depends on it.
+    Static export needs kaleido plus a Chrome/Chromium binary. When that is not
+    available the buttons are replaced by an ``st.info`` pointing to the camera
+    button of the Plotly toolbar, which exports a PNG in the browser.
     """
-    st.plotly_chart(fig, width="stretch", key=f"chart_{key}")
+    st.plotly_chart(
+        fig,
+        width="stretch",
+        key=f"chart_{key}",
+        config={"toImageButtonOptions": {"format": "png", "filename": stem, "scale": 2}},
+    )
+    if not _static_export_available():
+        st.info(STATIC_EXPORT_UNAVAILABLE_MESSAGE, icon=":material/photo_camera:")
+        return
     buttons = st.container(horizontal=True)
     for fmt, mime in (("png", "image/png"), ("svg", "image/svg+xml")):
         buttons.download_button(

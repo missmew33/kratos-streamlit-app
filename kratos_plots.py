@@ -481,6 +481,27 @@ def null_distribution_figure(
     return fig
 
 
+STATIC_EXPORT_UNAVAILABLE_MESSAGE = (
+    "PNG/SVG download is unavailable on this server because the static image "
+    "exporter (kaleido) could not find Chrome/Chromium. Use the camera icon in the "
+    "chart toolbar (top right of each figure) to download it as PNG."
+)
+
+
+def static_export_available() -> bool:
+    """Return True if kaleido can export a figure (it needs Chrome/Chromium).
+
+    Any failure (``kaleido``'s ChromeNotFoundError surfaces from plotly as a
+    RuntimeError, but a missing package or broken browser raise other errors)
+    means the PNG/SVG buttons cannot work, so all exceptions count as unavailable.
+    """
+    try:
+        figure_to_bytes(go.Figure(go.Bar(x=[0], y=[1])), "svg")
+    except Exception:
+        return False
+    return True
+
+
 def figure_to_bytes(fig: go.Figure, fmt: str) -> bytes:
     """Export a figure as PNG or SVG through kaleido (requires a Chrome/Chromium binary)."""
     fmt = fmt.lower()
