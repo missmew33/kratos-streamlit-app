@@ -129,10 +129,23 @@ streamlit run app_v2_2.py
 
 Raw or record-level Scopus-derived metadata are not redistributed through this repository. Record-level demographic-resolution outputs may contain source metadata and inferred analytical classifications and should remain restricted to the internal reproducibility workflow. Public releases should contain code, tests, environment pins, aggregate demographic-resolution summaries, sensitivity outputs, and non-identifying fingerprints only.
 
+## Figures and exploratory sensitivity page
+
+**Figures (Phase 1).** `kratos_plots.py` turns existing core/diagnostic outputs into Plotly figures without recomputing any metric. The main app shows document vs citation shares by G=4 cell (with the 1/4 reference), a cross-corpus comparison of H′D, H′C, P, KCDI and KJI, demographic coverage (G=4 analytical set and excluded documents by reason) and a citation Lorenz curve with Gini and top-10% share; the robustness page adds one permutation-null histogram per metric. The four G=4 cells use a fixed colour-blind-safe palette, every figure states that gender is a metadata-derived proxy, and each figure can be downloaded as PNG or SVG (kaleido; if Chrome/Chromium is unavailable the app points to the chart toolbar's camera button instead).
+
+**Sensitivity page (Phase 2, exploratory).** `pages/4_Sensitivity.py` implements the analyses fixed in `docs/analysis_plan.md` (entry 2026-12-20) through `kratos_sensitivity.py`, which only calls the existing functions:
+
+- KCDI and KJI over λ ∈ {0, 0.1, …, 1}, with the cross-corpus KJI ranking per λ and where it reverses;
+- observed KJI against its distribution under stratified imputation of unresolved gender (B = 1,000, seed `20260831`), and how often the cross-corpus ordering changes;
+- a KJI specification curve over λ ∈ {0.25, 0.5, 0.75} × unresolved {exclude, impute} × weighting {raw, publication-year-normalised}, with the primary specification highlighted;
+- a stability verdict using the plan's definition, and CSV downloads of aggregated results only.
+
+These are descriptions of how the diagnostics depend on analyst choices, not confidence intervals and not rankings of epistemic justice. `scripts/render_plot_gallery.py` regenerates the example figures in `docs/figures/` from synthetic data only.
+
 ## Reproducibility utilities
 
 - `scripts/kratos_analyze_csv.py`: record-level demographic audit, G=4 group metrics, corpus snapshot, and full-corpus citation concentration.
-- `scripts/kratos_g4_sensitivity.py`: unresolved-gender sensitivity and matched-size resampling.
+- `scripts/kratos_g4_sensitivity.py`: unresolved-gender sensitivity and matched-size resampling (CLI; the procedures live in `kratos_sensitivity.py`).
 - `scripts/kratos_null_baseline.py`: exact resolved-set permutation calibration plus composition diagnostics.
 - `kratos_diagnostics.py`: reusable implementation of null calibration, Monte Carlo summaries, and composition diagnostics.
 - `pages/2_Robustness_diagnostics.py`: interactive multi-corpus robustness page with downloadable null summaries, permutation draws, and reproducibility snapshot.
