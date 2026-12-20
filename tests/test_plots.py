@@ -100,25 +100,47 @@ def test_coverage_funnel_counts_and_figure(corpus):
     counts = coverage_funnel_counts(corpus)
     assert counts == {
         "total": 12,
-        "gender_resolved": 11,
-        "gender_and_geography_resolved": 10,
         "g4": 10,
+        "excluded_gender_only": 1,
+        "excluded_geography_only": 1,
+        "excluded_both": 0,
+        "excluded_inconsistent_group": 0,
     }
     _, details = compute_kratos_fixed_g(corpus)
     assert counts["g4"] == details["n_docs_resolved"]
-    assert counts["g4"] / counts["total"] == pytest.approx(details["demographic_coverage"])
 
     fig = coverage_funnel_figure(counts)
-    (trace,) = fig.data
-    assert list(trace.x) == [12, 11, 10, 10]
-    assert trace.text[0] == "12 (100.0%)"
-    assert trace.text[-1] == "10 (83.3%)"
+    assert [trace.y[0] for trace in fig.data] == [
+        "All documents", "G=4 analytical set", "Excluded", "Excluded", "Excluded"
+    ]
+    assert [trace.x[0] for trace in fig.data] == [12, 10, 1, 1, 0]
+    assert fig.data[0].text[0] == "12 (100.0%)"
+    assert fig.data[1].text[0] == "10 (83.3%)"
+    assert fig.data[2].name.startswith("Gender proxy unresolved only")
+
+
+def test_coverage_exclusions_sum_to_total_minus_g4():
+    frame = pd.DataFrame(
+        {
+            "gender_category": ["female", "unknown", "male", "unknown", "male", "female", "unknown"],
+            "region": ["Global North", "Global South", "unknown", "unknown", "Global South", "unknown", "unknown"],
+        }
+    )
+    frame["group"] = frame["gender_category"] + " x " + frame["region"]
+    frame.loc[4, "group"] = "stale label"  # pre-enriched file with an inconsistent group
+    counts = coverage_funnel_counts(frame)
+    excluded = sum(v for k, v in counts.items() if k.startswith("excluded_"))
+    assert excluded == counts["total"] - counts["g4"]
+    assert counts["excluded_both"] == 2
+    assert counts["excluded_inconsistent_group"] == 1
+    fig = coverage_funnel_figure(counts)
+    assert sum(trace.x[0] for trace in fig.data[2:]) == counts["total"] - counts["g4"]
 
 
 def test_coverage_funnel_figure_handles_empty_corpus():
-    counts = {"total": 0, "gender_resolved": 0, "gender_and_geography_resolved": 0, "g4": 0}
+    counts = coverage_funnel_counts(pd.DataFrame(columns=["group", "gender_category", "region"]))
     fig = coverage_funnel_figure(counts)
-    assert list(fig.data[0].x) == [0, 0, 0, 0]
+    assert [trace.x[0] for trace in fig.data] == [0, 0, 0, 0, 0]
 
 
 def test_lorenz_points_reproduce_core_gini(corpus):

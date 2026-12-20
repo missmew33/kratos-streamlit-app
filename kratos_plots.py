@@ -169,12 +169,15 @@ def component_comparison_figure(summaries: pd.DataFrame) -> go.Figure:
     return _base_layout(fig, title="KRATOS components by corpus")
 
 
-FUNNEL_STAGES = (
-    ("total", "All documents"),
-    ("gender_resolved", "Gender proxy resolved"),
-    ("gender_and_geography_resolved", "Gender proxy and geography resolved"),
-    ("g4", "G=4 analytical set"),
+EXCLUSION_REASONS = (
+    ("excluded_gender_only", "Gender proxy unresolved only"),
+    ("excluded_geography_only", "Geography unresolved only"),
+    ("excluded_both", "Both unresolved"),
 )
+# Only possible for pre-enriched audit files whose ``group`` disagrees with
+# gender_category/region; shown only when non-zero.
+EXCLUSION_OTHER = ("excluded_inconsistent_group", "Inconsistent group label")
+EXCLUSION_COLORS = ("#5A5A5A", "#9A9A9A", "#C8C8C8", "#E2E2E2")
 
 
 def coverage_funnel_counts(
@@ -184,51 +187,83 @@ def coverage_funnel_counts(
     gender_col: str = "gender_category",
     region_col: str = "region",
 ) -> Dict[str, int]:
-    """Count records at each nested coverage stage of an enriched corpus.
+    """Count all documents, the G=4 analytical set and the reason for each exclusion.
 
     ``enriched`` is the record-level output of the demographic layer
-    (``kratos_core.enrich_first_author_metadata`` or a KRATOS audit CSV). The
-    gender proxy stage keeps female/male; the geography stage additionally keeps
-    Global North/South; the last stage counts rows whose ``group`` is one of the
-    four substantive cells, i.e. the set that enters ``compute_kratos_fixed_g``.
-    With freshly enriched data the last two stages coincide by construction.
+    (``kratos_core.enrich_first_author_metadata`` or a KRATOS audit CSV). The G=4
+    set is the rows whose ``group`` is one of the four substantive cells, i.e. the
+    set that enters ``compute_kratos_fixed_g``. Every excluded row is assigned to
+    exactly one reason, so the exclusion counts sum to ``total - g4``.
     """
     missing = {group_col, gender_col, region_col} - set(enriched.columns)
     if missing:
         raise ValueError(f"enriched is missing columns: {sorted(missing)}")
+    in_g4 = enriched[group_col].isin(ALL_GROUPS)
     gender_ok = enriched[gender_col].isin(SUBSTANTIVE_GENDER_STATES)
     region_ok = enriched[region_col].isin(SUBSTANTIVE_REGION_STATES)
+    excluded = ~in_g4
     return {
         "total": int(len(enriched)),
-        "gender_resolved": int(gender_ok.sum()),
-        "gender_and_geography_resolved": int((gender_ok & region_ok).sum()),
-        "g4": int(enriched[group_col].isin(ALL_GROUPS).sum()),
+        "g4": int(in_g4.sum()),
+        "excluded_gender_only": int((excluded & ~gender_ok & region_ok).sum()),
+        "excluded_geography_only": int((excluded & gender_ok & ~region_ok).sum()),
+        "excluded_both": int((excluded & ~gender_ok & ~region_ok).sum()),
+        "excluded_inconsistent_group": int((excluded & gender_ok & region_ok).sum()),
     }
 
 
 def coverage_funnel_figure(counts: Mapping[str, int]) -> go.Figure:
-    """Coverage funnel: total -> gender proxy resolved -> geography resolved -> G=4."""
-    missing = {key for key, _ in FUNNEL_STAGES} - set(counts)
+    """Coverage: all documents -> G=4 analytical set, with excluded rows by reason.
+
+    The first two bars show the documents entering the analysis; the third bar
+    stacks the excluded documents by reason (gender proxy unresolved only,
+    geography unresolved only, both unresolved).
+    """
+    required = {"total", "g4"} | {key for key, _ in EXCLUSION_REASONS}
+    missing = required - set(counts)
     if missing:
-        raise ValueError(f"counts is missing stages: {sorted(missing)}")
-    values = [int(counts[key]) for key, _ in FUNNEL_STAGES]
-    total = values[0]
-    text = [
-        f"{value:,} ({value / total:.1%})" if total else f"{value:,}" for value in values
-    ]
-    fig = go.Figure(
-        go.Funnel(
-            y=[label for _, label in FUNNEL_STAGES],
-            x=values,
-            text=text,
-            textinfo="text",
-            marker={"color": ["#4D4D4D", "#6E6E6E", "#8F8F8F", "#B0B0B0"]},
-            connector={"line": {"color": NEUTRAL_COLOR, "width": 1}},
-            hovertemplate="%{y}: %{x:,}<extra></extra>",
+        raise ValueError(f"counts is missing keys: {sorted(missing)}")
+    total = int(counts["total"])
+
+    def label(value: int) -> str:
+        return f"{value:,} ({value / total:.1%})" if total else f"{value:,}"
+
+    rows = ["All documents", "G=4 analytical set", "Excluded"]
+    fig = go.Figure()
+    for row, key, color in ((rows[0], "total", "#3C3C3C"), (rows[1], "g4", "#3C3C3C")):
+        value = int(counts[key])
+        fig.add_trace(
+            go.Bar(
+                y=[row],
+                x=[value],
+                orientation="h",
+                name=row,
+                marker={"color": color},
+                text=[label(value)],
+                textposition="auto",
+                showlegend=False,
+                hovertemplate=f"{row}: %{{x:,}}<extra></extra>",
+            )
         )
-    )
-    fig.update_yaxes(title=None)
-    return _base_layout(fig, title="Demographic metadata coverage", height=360)
+    reasons = list(EXCLUSION_REASONS)
+    if int(counts.get(EXCLUSION_OTHER[0], 0)) > 0:
+        reasons.append(EXCLUSION_OTHER)
+    for (key, reason), color in zip(reasons, EXCLUSION_COLORS):
+        value = int(counts[key])
+        fig.add_trace(
+            go.Bar(
+                y=[rows[2]],
+                x=[value],
+                orientation="h",
+                name=f"{reason}: {label(value)}",
+                marker={"color": color, "line": {"color": "white", "width": 1}},
+                hovertemplate=f"Excluded — {reason}: %{{x:,}}<extra></extra>",
+            )
+        )
+    fig.update_layout(barmode="stack", bargap=0.35)
+    fig.update_yaxes(categoryorder="array", categoryarray=rows[::-1], title=None)
+    fig.update_xaxes(title="Documents", rangemode="tozero")
+    return _base_layout(fig, title="Demographic metadata coverage", height=380)
 
 
 def lorenz_points(weights: Iterable[object]) -> Tuple[np.ndarray, np.ndarray]:
