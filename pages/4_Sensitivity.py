@@ -5,6 +5,10 @@ sensitivity, unresolved-gender imputation and a KJI specification curve. All
 metrics come from ``kratos_core`` / ``kratos_diagnostics`` through
 ``kratos_sensitivity``; nothing here changes the primary measurement. Only
 aggregated results are offered for download (no record-level data).
+
+Post hoc additions (amendment 2026-12-20b, after viewing real-data results) are
+shown when enabled and always labelled as such: 3-year windows for sparse years,
+a bootstrap CI for the primary KJI and Manski-type bounds for unresolved gender.
 """
 
 from __future__ import annotations
@@ -17,12 +21,14 @@ import streamlit as st
 
 import app as base
 from kratos_plots import (
+    POST_HOC_NOTE,
     SENSITIVITY_NOTE,
+    imputation_bounds_figure,
     imputation_distribution_figure,
     lambda_sensitivity_figure,
     specification_curve_figure,
 )
-from kratos_sensitivity import IMPUTATION_B, SENSITIVITY_SEED, run_sensitivity
+from kratos_sensitivity import BOOTSTRAP_B, IMPUTATION_B, SENSITIVITY_SEED, WINDOW_MIN_DOCS, run_sensitivity
 
 st.set_page_config(page_title="KRATOS sensitivity", page_icon="K", layout="wide")
 st.title("KRATOS sensitivity analysis (exploratory)")
@@ -42,6 +48,15 @@ with st.sidebar:
     )
     seed = st.number_input(
         "Random seed", min_value=0, max_value=2_147_483_647, value=SENSITIVITY_SEED, step=1
+    )
+    post_hoc = st.toggle(
+        "Include post hoc analyses",
+        value=True,
+        help=(
+            "Amendment 2026-12-20b, written after viewing real-data results: 3-year windows for sparse "
+            f"publication years, bootstrap CI of the primary KJI (B = {BOOTSTRAP_B:,}) and Manski-type "
+            "bounds for unresolved gender. They never enter the planned stability verdict."
+        ),
     )
     uploads = st.file_uploader(
         "Upload one or more Scopus/KRATOS CSV files",
@@ -128,6 +143,7 @@ with st.spinner(f"Running sensitivity analyses (B = {int(B):,})…"):
         group_col="group",
         weight_col="_weight_numeric",
         year_col=year_col,
+        post_hoc=post_hoc,
     )
 
 multi = len(corpora) > 1
@@ -152,17 +168,35 @@ else:
     st.caption("Ranking by λ needs at least two corpora.")
 
 # 2. Imputation --------------------------------------------------------------
-st.header("2. Unresolved gender proxy: imputation")
-base._render_figure(
-    imputation_distribution_figure(
+st.header("2. Unresolved gender proxy: imputation" + (" and bounds" if post_hoc else ""))
+share = results["imputation_share_ranking_changed"] if multi else None
+if post_hoc:
+    st.caption(f"**Post hoc** (bootstrap CI and bounds). {POST_HOC_NOTE}")
+    figure = imputation_bounds_figure(
         results["imputation_draws"],
         results["imputation_summary"],
-        share_ranking_changed=results["imputation_share_ranking_changed"] if multi else None,
-    ),
-    stem="kratos_sensitivity_imputation",
-    key="imputation",
-)
+        bootstrap=results["bootstrap"],
+        bounds=results["bounds"],
+        share_ranking_changed=share,
+    )
+else:
+    figure = imputation_distribution_figure(
+        results["imputation_draws"], results["imputation_summary"], share_ranking_changed=share
+    )
+base._render_figure(figure, stem="kratos_sensitivity_imputation", key="imputation")
 st.dataframe(_round(results["imputation_summary"]), width="stretch", hide_index=True)
+if post_hoc:
+    st.markdown("**Post hoc: bootstrap 95% CI of the primary KJI** (resolved set, raw citations, λ = 0.5)")
+    st.dataframe(_round(results["bootstrap"]), width="stretch", hide_index=True)
+    st.markdown("**Post hoc: Manski-type bounds of KJI over assignments of unresolved gender**")
+    st.dataframe(_round(results["bounds"]), width="stretch", hide_index=True)
+    st.caption(
+        "Bounds: minimum and maximum KJI over every female/male assignment of the unresolved-gender records "
+        "with known region, on the continuous relaxation of each region's (documents, citations) envelope, "
+        "so they are an outer bound; argmin/argmax give the assignment counts and citations. Corners: each "
+        "region all female or all male, as in the manuscript. The observed KJI uses the resolved set only "
+        "and is a different estimand: it need not lie within the bounds."
+    )
 if multi:
     st.markdown("**Pairwise order reversals under imputation**")
     st.dataframe(_round(results["imputation_pairs"]), width="stretch", hide_index=True)
@@ -184,8 +218,16 @@ for name, table in results["specifications"].items():
         stem=f"{name}_kratos_specification_curve",
         key=f"spec_{name}",
     )
+if post_hoc:
+    sparse = results["sparse_years"]
+    st.caption(
+        f"**Post hoc** open markers: year-normalised weights where publication years with fewer than "
+        f"{WINDOW_MIN_DOCS} documents use a centred 3-year window. Sparse years: "
+        + "; ".join(f"{r.corpus}: {r.sparse_years or 'none'}" for r in sparse.itertuples())
+        + "."
+    )
 if multi:
-    st.markdown("**Cross-corpus KJI ranking by specification**")
+    st.markdown("**Cross-corpus KJI ranking by specification**" + (" (post hoc rows flagged)" if post_hoc else ""))
     st.dataframe(results["multiverse_ranking"], width="stretch", hide_index=True)
 
 # Stability verdict ----------------------------------------------------------
@@ -201,6 +243,12 @@ if multi:
         st.success("The cross-corpus KJI ordering is stable under the planned criteria. " + checks)
     else:
         st.warning("The cross-corpus KJI ordering is not stable under the planned criteria. " + checks)
+    if post_hoc:
+        changed = results["post_hoc_multiverse_specifications_changing_ranking"]
+        st.caption(
+            "**Post hoc**, not part of the verdict: the 3-year-window specifications "
+            + ("give the primary ranking." if not changed else "change the ranking in: " + "; ".join(changed) + ".")
+        )
 
 # Downloads ------------------------------------------------------------------
 st.header("Download aggregated results")
@@ -213,6 +261,14 @@ tables = {
     "specification_curve": results["specification_curve"],
     "multiverse_ranking": results["multiverse_ranking"],
 }
+if post_hoc:
+    tables.update(
+        {
+            "post_hoc_bootstrap": results["bootstrap"],
+            "post_hoc_bounds": results["bounds"],
+            "post_hoc_sparse_years": results["sparse_years"],
+        }
+    )
 buttons = st.container(horizontal=True)
 for label, frame in tables.items():
     buttons.download_button(
@@ -228,7 +284,9 @@ for label, frame in tables.items():
 snapshot = {
     "generated_at": datetime.now().isoformat(),
     "app_version": base.APP_VERSION,
-    "analysis_plan": "docs/analysis_plan.md, entry 2026-12-20 + amendment 2026-12-20 (independent per-corpus random streams)",
+    "analysis_plan": "docs/analysis_plan.md, entry 2026-12-20 + amendment 2026-12-20 (independent per-corpus random streams)"
+    + (" + post hoc amendment 2026-12-20b (year windows, bootstrap, Manski-type bounds)" if post_hoc else ""),
+    "post_hoc": bool(post_hoc),
     "B": int(B),
     "master_seed": int(seed),
     "random_streams": results["random_streams"].to_dict(orient="records"),
@@ -241,6 +299,15 @@ snapshot = {
     },
     "corpora": {name: int(len(frame)) for name, frame in corpora.items()},
     "stability": results["stability"],
+    **(
+        {
+            "post_hoc_bootstrap_B": BOOTSTRAP_B,
+            "post_hoc_bootstrap_seeds": results["bootstrap"][["corpus", "seed_entropy", "seed_spawn_key"]].to_dict(orient="records"),
+            "post_hoc_multiverse_specifications_changing_ranking": results.get("post_hoc_multiverse_specifications_changing_ranking"),
+        }
+        if post_hoc
+        else {}
+    ),
 }
 buttons.download_button(
     "sensitivity_snapshot.json",
