@@ -211,7 +211,8 @@ def test_imputation_sensitivity_matches_moved_procedure_and_is_reproducible(corp
     assert not other_summary["imputed_KJI_median"].equals(summary["imputed_KJI_median"])
 
     a = corpora["Corpus A"]
-    direct, _ = ks.stratified_gender_sensitivity(a, B=30, seed=20260831, weight_col="Cited by")
+    child = ks.corpus_seed_sequences(list(corpora), 20260831)["Corpus A"]
+    direct, _ = ks.stratified_gender_sensitivity(a, B=30, seed=child, weight_col="Cited by")
     from_long = draws[draws["corpus"] == "Corpus A"].drop(columns="corpus").reset_index(drop=True)
     pd.testing.assert_frame_equal(from_long, direct)
 
@@ -370,3 +371,79 @@ def test_sensitivity_page_starts_without_exception():
     at = AppTest.from_file(str(ROOT / "pages" / "4_Sensitivity.py"), default_timeout=30).run()
     assert not at.exception
     assert any("analysis_plan.md" in c.value for c in at.caption)
+
+
+
+# ---------------------------------------------------------------------------
+# Independent per-corpus random streams (plan amendment 2026-12-20)
+# ---------------------------------------------------------------------------
+
+
+def test_child_seeds_follow_alphabetical_spawn_order():
+    seeds = ks.corpus_seed_sequences(["beta", "Alpha", "gamma"], 20260831)
+    assert list(seeds) == ["Alpha", "beta", "gamma"]
+    expected = np.random.SeedSequence(20260831).spawn(3)
+    for child, ref in zip(seeds.values(), expected):
+        assert child.entropy == ref.entropy == 20260831
+        assert child.spawn_key == ref.spawn_key
+    table = ks.random_streams_table(["beta", "Alpha", "gamma"])
+    assert table["seed_spawn_key"].tolist() == ["(0,)", "(1,)", "(2,)"]
+    assert (table["seed_entropy"] == "20260831").all()
+    with pytest.raises(ValueError):
+        ks.corpus_seed_sequences(["x", "x"])
+
+
+def test_identical_corpora_get_different_draws():
+    frame = synthetic_audit(200, 8)
+    summary, draws = ks.imputation_sensitivity({"Copy 1": frame, "Copy 2": frame.copy()}, B=40, seed=20260831)
+    one = draws[draws["corpus"] == "Copy 1"]["KJI"].to_numpy()
+    two = draws[draws["corpus"] == "Copy 2"]["KJI"].to_numpy()
+    assert not np.array_equal(one, two)
+    # Same observed value, different imputation streams.
+    assert summary["observed_KJI"].nunique() == 1
+    assert summary["seed_spawn_key"].tolist() == ["(0,)", "(1,)"]
+
+
+def test_master_seed_reproduces_all_results(corpora):
+    first = ks.run_sensitivity(corpora, B=12, seed=20260831)
+    second = ks.run_sensitivity(corpora, B=12, seed=20260831)
+    for key in ("random_streams", "imputation_summary", "imputation_draws", "imputation_pairs",
+                "specification_curve", "multiverse_ranking"):
+        pd.testing.assert_frame_equal(first[key], second[key])
+    other = ks.run_sensitivity(corpora, B=12, seed=99)
+    assert not other["imputation_draws"]["KJI"].equals(first["imputation_draws"]["KJI"])
+
+
+def test_upload_order_does_not_change_results(corpora):
+    forward = ks.run_sensitivity(corpora, B=12, seed=20260831)
+    backward = ks.run_sensitivity(dict(reversed(list(corpora.items()))), B=12, seed=20260831)
+
+    def by_corpus(frame, keys):
+        return frame.sort_values(keys).reset_index(drop=True)
+
+    pd.testing.assert_frame_equal(by_corpus(forward["random_streams"], ["corpus"]), by_corpus(backward["random_streams"], ["corpus"]))
+    pd.testing.assert_frame_equal(
+        by_corpus(forward["imputation_summary"], ["corpus"]), by_corpus(backward["imputation_summary"], ["corpus"])
+    )
+    pd.testing.assert_frame_equal(
+        by_corpus(forward["imputation_draws"], ["corpus", "draw"]), by_corpus(backward["imputation_draws"], ["corpus", "draw"])
+    )
+    pd.testing.assert_frame_equal(
+        by_corpus(forward["specification_curve"], ["corpus", "specification"]),
+        by_corpus(backward["specification_curve"], ["corpus", "specification"]),
+    )
+    assert forward["imputation_share_ranking_changed"] == backward["imputation_share_ranking_changed"]
+    assert forward["stability"] == backward["stability"]
+
+
+def test_multiverse_reuses_each_corpus_child_stream(corpora):
+    results = ks.run_sensitivity(corpora, B=15, seed=20260831)
+    spec = results["specification_curve"]
+    summary = results["imputation_summary"].set_index("corpus")
+    for name in corpora:
+        row = spec[(spec["corpus"] == name) & (spec["unresolved"] == "impute")
+                   & (spec["weighting"] == "raw citations") & (spec["lambda"] == 0.5)].iloc[0]
+        assert row["KJI"] == pytest.approx(summary.loc[name, "imputed_KJI_median"], abs=1e-15)
+        streams = spec.loc[spec["corpus"] == name, ["seed_entropy", "seed_spawn_key"]].drop_duplicates()
+        assert len(streams) == 1
+        assert streams.iloc[0]["seed_spawn_key"] == summary.loc[name, "seed_spawn_key"]

@@ -10,7 +10,7 @@ is a metadata-derived proxy, not self-identified gender.
 
 from __future__ import annotations
 
-from typing import Dict, Iterator, Mapping, Optional, Sequence, Tuple
+from typing import Dict, Iterator, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -24,6 +24,9 @@ PRIMARY_LAMBDA = 0.5
 IMPUTATION_B = 1000
 SENSITIVITY_SEED = 20260831
 TIE_TOLERANCE = 1e-9
+
+# An int seed or a numpy SeedSequence (child stream); np.random.default_rng takes both.
+SeedLike = Union[int, np.random.SeedSequence]
 
 # Metrics reported by the (former) scripts/kratos_g4_sensitivity.py.
 METRICS = [
@@ -90,7 +93,7 @@ def stratified_gender_sensitivity(
     df: pd.DataFrame,
     *,
     B: int,
-    seed: int,
+    seed: SeedLike,
     weight_col: str,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Impute only unresolved gender for records with known GN/GS geography.
@@ -271,6 +274,46 @@ def ranking_by_lambda(
 
 
 # ---------------------------------------------------------------------------
+# Independent per-corpus random streams (plan amendment 2026-12-20)
+# ---------------------------------------------------------------------------
+
+
+def corpus_seed_sequences(
+    names: Sequence[str], master_seed: int = SENSITIVITY_SEED
+) -> Dict[str, np.random.SeedSequence]:
+    """Child seeds ``SeedSequence(master_seed).spawn(k)`` by alphabetical corpus name.
+
+    The assignment depends only on the set of names, not on the upload order, and
+    the children are statistically independent streams.
+    """
+    ordered = sorted(str(name) for name in names)
+    if len(set(ordered)) != len(ordered):
+        raise ValueError("corpus names must be unique")
+    children = np.random.SeedSequence(int(master_seed)).spawn(len(ordered))
+    return dict(zip(ordered, children))
+
+
+def seed_record(seed: SeedLike) -> Dict[str, str]:
+    """Serialisable description of a seed: entropy and spawn_key."""
+    if isinstance(seed, np.random.SeedSequence):
+        return {"seed_entropy": str(seed.entropy), "seed_spawn_key": str(tuple(seed.spawn_key))}
+    return {"seed_entropy": str(int(seed)), "seed_spawn_key": "()"}
+
+
+def random_streams_table(
+    names: Sequence[str], master_seed: int = SENSITIVITY_SEED
+) -> pd.DataFrame:
+    """One row per corpus with its child seed (for CSV export and snapshots)."""
+    seeds = corpus_seed_sequences(names, master_seed)
+    return pd.DataFrame(
+        [
+            {"corpus": name, "master_seed": int(master_seed), "stream_index": i, **seed_record(child)}
+            for i, (name, child) in enumerate(seeds.items())
+        ]
+    )
+
+
+# ---------------------------------------------------------------------------
 # 2. Unresolved metadata: stratified gender imputation across corpora
 # ---------------------------------------------------------------------------
 
@@ -285,16 +328,20 @@ def imputation_sensitivity(
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     """Observed (exclusion) KJI versus KJI under stratified gender imputation.
 
-    For each corpus, ``stratified_gender_sensitivity`` is run with the same seed
-    (as the original script does per file), so draw ``d`` of every corpus is
-    paired by index for ranking comparisons. Returns (summary, draws) where
-    ``draws`` has one row per corpus and draw with the METRICS columns.
+    ``seed`` is the master seed. Each corpus runs ``stratified_gender_sensitivity``
+    with its own independent child stream from ``corpus_seed_sequences`` (plan
+    amendment 2026-12-20), so there are no common random numbers across corpora;
+    draw ``d`` of every corpus is still paired by index for ranking comparisons.
+    Returns (summary, draws) where ``draws`` has one row per corpus and draw with
+    the METRICS columns; the summary records each corpus's child seed.
     """
+    seeds = corpus_seed_sequences(list(corpora), seed)
     summaries = []
     all_draws = []
     for name, frame in corpora.items():
+        child = seeds[str(name)]
         _, observed = compute_kratos_fixed_g(frame, group_col=group_col, weight_col=weight_col)
-        draws, _ = stratified_gender_sensitivity(frame, B=B, seed=seed, weight_col=weight_col)
+        draws, _ = stratified_gender_sensitivity(frame, B=B, seed=child, weight_col=weight_col)
         n_imputed = int(
             (
                 frame["region"].isin(["Global North", "Global South"])
@@ -306,7 +353,8 @@ def imputation_sensitivity(
             {
                 "corpus": name,
                 "B": int(B),
-                "seed": int(seed),
+                "master_seed": int(seed),
+                **seed_record(child),
                 "n_documents": int(len(frame)),
                 "n_gender_imputed_per_draw": n_imputed,
                 "observed_coverage": observed["demographic_coverage"],
@@ -400,7 +448,7 @@ def specification_curve(
     frame: pd.DataFrame,
     *,
     B: int = IMPUTATION_B,
-    seed: int = SENSITIVITY_SEED,
+    seed: SeedLike = SENSITIVITY_SEED,
     group_col: str = "group",
     weight_col: str = "Cited by",
     year_col: Optional[str] = "Year",
@@ -410,7 +458,8 @@ def specification_curve(
 
     * exclude: ``compute_kratos_fixed_g`` on the resolved G=4 set;
     * impute: the stratified gender imputation (same random numbers as
-      ``stratified_gender_sensitivity`` with this seed), reported as the median
+      ``stratified_gender_sensitivity`` with this seed or child stream; the same
+      stream serves every lambda and weighting), reported as the median
       and 2.5-97.5% range over B draws. Within each draw, lambda variants combine
       that draw's H'D and H'C with the core KCDI function and KJI = KCDI * P, as
       in ``compute_kratos_fixed_g`` (tested to match it).
@@ -481,6 +530,9 @@ def specification_curve(
             )
     out = pd.DataFrame(rows)
     out.insert(0, "B", int(B))
+    record = seed_record(seed)
+    out.insert(1, "seed_entropy", record["seed_entropy"])
+    out.insert(2, "seed_spawn_key", record["seed_spawn_key"])
     return out
 
 
@@ -570,9 +622,10 @@ def run_sensitivity(
         corpora, B=B, seed=seed, group_col=group_col, weight_col=weight_col
     )
     share_changed, pair_table = ranking_stability_under_imputation(imp_summary, imp_draws)
+    seeds = corpus_seed_sequences(list(corpora), seed)
     specs = {
         name: specification_curve(
-            frame, B=B, seed=seed, group_col=group_col, weight_col=weight_col, year_col=year_col
+            frame, B=B, seed=seeds[str(name)], group_col=group_col, weight_col=weight_col, year_col=year_col
         )
         for name, frame in corpora.items()
     }
@@ -582,6 +635,7 @@ def run_sensitivity(
         ordering_stability(lam_ranks, share_changed, multi_ranks) if len(corpora) > 1 else None
     )
     return {
+        "random_streams": random_streams_table(list(corpora), seed),
         "lambda": lam,
         "lambda_ranking": lam_ranks,
         "imputation_summary": imp_summary,
