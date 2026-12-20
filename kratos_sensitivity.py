@@ -142,3 +142,128 @@ def matched_size_sensitivity(
         _, details = compute_kratos_fixed_g(sample, weight_col=weight_col)
         rows.append({"draw": draw, **{metric: details[metric] for metric in METRICS}})
     return pd.DataFrame(rows)
+
+
+# ---------------------------------------------------------------------------
+# Ranking helpers (definitions fixed in docs/analysis_plan.md).
+# ---------------------------------------------------------------------------
+
+
+def _pair_sign(values: Mapping[str, float], a: str, b: str, tol: float = TIE_TOLERANCE) -> int:
+    """+1 if a ranks above b, -1 if below, 0 for a tie (|difference| < tol)."""
+    diff = float(values[a]) - float(values[b])
+    if abs(diff) < tol:
+        return 0
+    return 1 if diff > 0 else -1
+
+
+def ranking(values: Mapping[str, float]) -> list[str]:
+    """Corpora ordered by value, highest first (name breaks exact ties)."""
+    return sorted(values, key=lambda name: (-float(values[name]), str(name)))
+
+
+def ranking_label(values: Mapping[str, float], tol: float = TIE_TOLERANCE) -> str:
+    order = ranking(values)
+    if not order:
+        return ""
+    parts = [str(order[0])]
+    for prev, cur in zip(order, order[1:]):
+        parts.append(("= " if _pair_sign(values, prev, cur, tol) == 0 else "> ") + str(cur))
+    return " ".join(parts)
+
+
+def reversed_pairs(
+    values: Mapping[str, float], reference: Mapping[str, float], tol: float = TIE_TOLERANCE
+) -> list[Tuple[str, str]]:
+    """Pairs whose strict order is opposite in ``values`` and ``reference``.
+
+    Ties on either side are never counted as reversals. Pairs are returned in the
+    reference order (higher first).
+    """
+    names = ranking(reference)
+    out = []
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            ref = _pair_sign(reference, a, b, tol)
+            new = _pair_sign(values, a, b, tol)
+            if ref != 0 and new != 0 and ref != new:
+                out.append((a, b))
+    return out
+
+
+def _pairs_text(pairs: Sequence[Tuple[str, str]]) -> str:
+    return "; ".join(f"{a} ↔ {b}" for a, b in pairs)
+
+
+# ---------------------------------------------------------------------------
+# 1. Lambda sensitivity
+# ---------------------------------------------------------------------------
+
+
+def lambda_sensitivity(
+    corpora: Mapping[str, pd.DataFrame],
+    *,
+    group_col: str = "group",
+    weight_col: str = "Cited by",
+    grid: Sequence[float] = LAMBDA_GRID,
+) -> pd.DataFrame:
+    """KRATOS components for every lambda in ``grid`` and every corpus.
+
+    Each row is ``compute_kratos_fixed_g`` evaluated at one lambda on the primary
+    resolved set (exclusion of unresolved metadata, given weights).
+    """
+    rows = []
+    for name, frame in corpora.items():
+        for lam in grid:
+            _, details = compute_kratos_fixed_g(
+                frame, group_col=group_col, weight_col=weight_col, lambda_param=float(lam)
+            )
+            rows.append(
+                {
+                    "corpus": name,
+                    "lambda": float(lam),
+                    "H_D_prime": details["H_D_prime"],
+                    "H_C_prime": details["H_C_prime"],
+                    "P": details["P"],
+                    "KCDI": details["KCDI"],
+                    "KJI": details["KJI"],
+                    "is_primary_lambda": bool(np.isclose(lam, PRIMARY_LAMBDA)),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def ranking_by_lambda(
+    table: pd.DataFrame, *, metric: str = "KJI", primary_lambda: float = PRIMARY_LAMBDA
+) -> pd.DataFrame:
+    """Cross-corpus ranking at each lambda and where it reverses.
+
+    ``reversals_vs_previous`` lists pairs whose order differs from the previous
+    grid value; ``reversals_vs_primary`` lists pairs whose order differs from the
+    ranking at the primary lambda.
+    """
+    lambdas = sorted(table["lambda"].unique())
+    by_lambda = {
+        lam: dict(zip(sub["corpus"], sub[metric]))
+        for lam, sub in table.groupby("lambda")
+    }
+    primary_key = min(lambdas, key=lambda lam: abs(lam - primary_lambda))
+    primary = by_lambda[primary_key]
+    rows = []
+    previous: Optional[Mapping[str, float]] = None
+    for lam in lambdas:
+        values = by_lambda[lam]
+        vs_prev = reversed_pairs(values, previous) if previous is not None else []
+        vs_primary = reversed_pairs(values, primary)
+        rows.append(
+            {
+                "lambda": float(lam),
+                "ranking": ranking_label(values),
+                "same_as_primary": not vs_primary,
+                "reversals_vs_previous": _pairs_text(vs_prev),
+                "reversals_vs_primary": _pairs_text(vs_primary),
+                "is_primary_lambda": bool(np.isclose(lam, primary_lambda)),
+            }
+        )
+        previous = values
+    return pd.DataFrame(rows)

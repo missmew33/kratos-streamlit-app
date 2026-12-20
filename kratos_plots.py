@@ -21,6 +21,7 @@ from typing import Dict, Iterable, Mapping, Sequence, Tuple
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
 from kratos_core import (
     ALL_GROUPS,
@@ -60,6 +61,8 @@ COMPONENT_LABELS: Dict[str, str] = {
 
 GENDER_PROXY_NOTE = "Gender is a metadata-derived proxy, not self-identified gender."
 NULL_BASELINE_NOTE = "Conditional diagnostic baseline, not a confidence interval."
+SENSITIVITY_NOTE = "Exploratory sensitivity analysis; gender is a metadata-derived proxy."
+PRIMARY_COLOR = "#D55E00"  # vermillion: highlights the primary specification / observed value
 
 NEUTRAL_COLOR = "#7F7F7F"
 REFERENCE_COLOR = "#000000"
@@ -479,6 +482,54 @@ def null_distribution_figure(
     )
     fig.update_layout(showlegend=False, bargap=0.02, margin={"t": 100})
     return fig
+
+
+def lambda_sensitivity_figure(table: pd.DataFrame, *, primary_lambda: float = 0.5) -> go.Figure:
+    """KCDI and KJI against lambda, one line per corpus, primary lambda marked.
+
+    ``table`` is ``kratos_sensitivity.lambda_sensitivity`` output (columns corpus,
+    lambda, KCDI, KJI).
+    """
+    missing = {"corpus", "lambda", "KCDI", "KJI"} - set(table.columns)
+    if missing:
+        raise ValueError(f"table is missing columns: {sorted(missing)}")
+    fig = make_subplots(rows=1, cols=2, subplot_titles=("KCDI", "KJI"), horizontal_spacing=0.1)
+    for i, (name, sub) in enumerate(table.groupby("corpus", sort=False)):
+        sub = sub.sort_values("lambda")
+        color = CORPUS_COLORS[i % len(CORPUS_COLORS)]
+        for col, metric in ((1, "KCDI"), (2, "KJI")):
+            fig.add_trace(
+                go.Scatter(
+                    x=sub["lambda"],
+                    y=sub[metric],
+                    mode="lines+markers",
+                    name=str(name),
+                    legendgroup=str(name),
+                    showlegend=col == 1,
+                    line={"color": color, "width": 2},
+                    marker={"size": 6},
+                    hovertemplate=f"{name}<br>λ = %{{x:.1f}}<br>{metric} = %{{y:.4f}}<extra></extra>",
+                ),
+                row=1,
+                col=col,
+            )
+    for col in (1, 2):
+        fig.add_vline(
+            x=primary_lambda,
+            line={"color": PRIMARY_COLOR, "dash": "dash", "width": 1.5},
+            row=1,
+            col=col,
+            name="primary_lambda",
+        )
+    fig.add_annotation(
+        x=primary_lambda, y=1.0, xref="x", yref="paper", yanchor="bottom",
+        text=f"Primary λ = {primary_lambda:g}", showarrow=False,
+        font={"color": PRIMARY_COLOR, "size": 12}, name="primary_label",
+    )
+    fig.update_xaxes(title="λ (weight of H′D in KCDI)", range=[-0.03, 1.03], dtick=0.1)
+    fig.update_yaxes(title="Value", range=[0, 1.05], col=1)
+    fig.update_yaxes(range=[0, 1.05], col=2)
+    return _base_layout(fig, title="Sensitivity of KCDI and KJI to λ", height=430, notes=(SENSITIVITY_NOTE,))
 
 
 STATIC_EXPORT_UNAVAILABLE_MESSAGE = (

@@ -123,3 +123,75 @@ def test_script_outputs_unchanged_after_move(tmp_path):
     pd.testing.assert_frame_equal(pd.read_csv(out / "gender_sensitivity_draws.csv"), ref_draws, check_dtype=False)
     pd.testing.assert_frame_equal(pd.read_csv(out / "gender_sensitivity_probabilities.csv"), ref_probs, check_dtype=False)
     pd.testing.assert_frame_equal(pd.read_csv(out / "matched_size_draws.csv"), ref_matched, check_dtype=False)
+
+
+# ---------------------------------------------------------------------------
+# 1. Lambda sensitivity
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def corpora():
+    return {
+        "Corpus A": synthetic_audit(260, 5, female_share=0.30),
+        "Corpus B": synthetic_audit(220, 6, female_share=0.45),
+        "Corpus C": synthetic_audit(240, 7, female_share=0.38),
+    }
+
+
+def test_lambda_grid_is_fixed_by_plan():
+    assert ks.LAMBDA_GRID == (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
+    assert ks.SENSITIVITY_SEED == 20260831
+    assert ks.IMPUTATION_B == 1000
+
+
+def test_lambda_half_reproduces_core(corpora):
+    table = ks.lambda_sensitivity(corpora)
+    primary = table[table["is_primary_lambda"]].set_index("corpus")
+    assert len(primary) == 3
+    for name, frame in corpora.items():
+        _, details = compute_kratos_fixed_g(frame)  # core default lambda = 0.5
+        for metric in ("H_D_prime", "H_C_prime", "P", "KCDI", "KJI"):
+            assert primary.loc[name, metric] == pytest.approx(details[metric], abs=1e-15)
+
+
+def test_kji_never_exceeds_kcdi_on_grid(corpora):
+    table = ks.lambda_sensitivity(corpora)
+    assert len(table) == 3 * len(ks.LAMBDA_GRID)
+    assert (table["KJI"] <= table["KCDI"] + 1e-12).all()
+    assert table["KJI"].between(0, 1).all() and table["KCDI"].between(0, 1).all()
+
+
+def test_ranking_by_lambda_flags_reversals():
+    table = pd.DataFrame(
+        {
+            "corpus": ["X", "Y", "Z"] * 3,
+            "lambda": [0.0] * 3 + [0.5] * 3 + [1.0] * 3,
+            "KJI": [0.2, 0.5, 0.1, 0.4, 0.3, 0.1, 0.6, 0.3, 0.3],
+        }
+    )
+    ranks = ks.ranking_by_lambda(table).set_index("lambda")
+    assert ranks.loc[0.5, "ranking"] == "X > Y > Z"
+    assert ranks.loc[0.5, "same_as_primary"]
+    assert ranks.loc[0.0, "ranking"] == "Y > X > Z"
+    assert ranks.loc[0.0, "reversals_vs_primary"] == "X ↔ Y"
+    assert ranks.loc[0.5, "reversals_vs_previous"] == "Y ↔ X"
+    # Y and Z tie at lambda=1: a tie is not a reversal.
+    assert ranks.loc[1.0, "ranking"] == "X > Y = Z"
+    assert ranks.loc[1.0, "same_as_primary"]
+    assert ranks.loc[1.0, "reversals_vs_previous"] == ""
+
+
+def test_lambda_figure_values(corpora):
+    from kratos_plots import SENSITIVITY_NOTE, lambda_sensitivity_figure
+
+    table = ks.lambda_sensitivity(corpora)
+    fig = lambda_sensitivity_figure(table)
+    assert len(fig.data) == 6  # 3 corpora x (KCDI, KJI)
+    kji_a = [t for t in fig.data if t.name == "Corpus A" and t.xaxis == "x2"][0]
+    expected = table[table["corpus"] == "Corpus A"].sort_values("lambda")["KJI"].tolist()
+    assert list(kji_a.y) == pytest.approx(expected)
+    vlines = [s for s in fig.layout.shapes if s.name == "primary_lambda"]
+    assert len(vlines) == 2 and all(s.x0 == 0.5 for s in vlines)
+    footnote = [a.text for a in fig.layout.annotations if a.name == "footnote"][0]
+    assert SENSITIVITY_NOTE in footnote
