@@ -172,6 +172,9 @@ def test_null_distribution_figure_values(corpus, metric):
     assert shapes["null_median"].x0 == pytest.approx(row["null_median"])
     assert shapes["null_range"].x0 == pytest.approx(row["null_p025"])
     assert shapes["null_range"].x1 == pytest.approx(row["null_p975"])
+    summary_text = fig.layout.annotations[0].text
+    assert f"Observed = {row['observed']:.3f}" in summary_text
+    assert f"[{row['null_p025']:.3f}, {row['null_p975']:.3f}]" in summary_text
     assert "justice" not in fig.layout.title.text.lower()
 
 

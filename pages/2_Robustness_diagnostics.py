@@ -200,14 +200,12 @@ for upload in uploads:
     st.dataframe(display, use_container_width=True, hide_index=True)
 
     st.markdown("**Permutation null distributions**")
-    metric_columns = st.columns(2)
-    for i, metric in enumerate(NULL_METRICS):
-        with metric_columns[i % 2]:
-            base._render_figure(
-                null_distribution_figure(draws, summary, metric),
-                stem=f"{name}_kratos_null_{metric}",
-                key=f"null_{metric}_{name}",
-            )
+    for metric in NULL_METRICS:
+        base._render_figure(
+            null_distribution_figure(draws, summary, metric),
+            stem=f"{name}_kratos_null_{metric}",
+            key=f"null_{metric}_{name}",
+        )
 
     p_row = summary.loc[summary["metric"] == "P"].iloc[0]
     if p_row["null_position"] == "below 95% null range":

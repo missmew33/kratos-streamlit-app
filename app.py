@@ -313,10 +313,12 @@ def _render_figure(fig, *, stem: str, key: str) -> None:
     Chrome/Chromium binary), so rendering the page never depends on it.
     """
     st.plotly_chart(fig, width="stretch", key=f"chart_{key}")
-    c1, c2, _ = st.columns([1, 1, 4])
-    for column, fmt, mime in ((c1, "png", "image/png"), (c2, "svg", "image/svg+xml")):
-        column.download_button(
-            f"Download {fmt.upper()}",
+    buttons = st.container(horizontal=True)
+    for fmt, mime in (("png", "image/png"), ("svg", "image/svg+xml")):
+        buttons.download_button(
+            fmt.upper(),
+            icon=":material/download:",
+            help=f"Download this figure as {fmt.upper()}",
             data=lambda fmt=fmt: figure_to_bytes(fig, fmt),
             file_name=f"{stem}.{fmt}",
             mime=mime,

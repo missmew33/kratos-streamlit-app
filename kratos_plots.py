@@ -65,7 +65,7 @@ FONT_FAMILY = "Arial, Helvetica, sans-serif"
 
 def _base_layout(fig: go.Figure, *, title: str, height: int = 420) -> go.Figure:
     fig.update_layout(
-        title={"text": title, "x": 0.0, "xanchor": "left"},
+        title={"text": title, "x": 0.01, "xanchor": "left", "xref": "container"},
         template="plotly_white",
         font={"family": FONT_FAMILY, "size": 13},
         height=height,
@@ -125,7 +125,7 @@ def share_comparison_figure(group_table: pd.DataFrame) -> go.Figure:
         y=reference,
         line={"color": REFERENCE_COLOR, "dash": "dash", "width": 1.5},
         annotation_text=f"Reference 1/{G}",
-        annotation_position="top left",
+        annotation_position="top right",
         name="reference_1_over_G",
     )
     top = max(doc_share + citation_share + [reference])
@@ -315,8 +315,8 @@ def lorenz_figure(weights: Iterable[object], concentration: Mapping[str, float])
         borderwidth=1,
         name="concentration_summary",
     )
-    fig.update_xaxes(title="Cumulative share of documents (ascending citations)", tickformat=".0%", range=[0, 1])
-    fig.update_yaxes(title="Cumulative share of citations", tickformat=".0%", range=[0, 1], scaleanchor="x")
+    fig.update_xaxes(title="Cumulative share of documents (ascending citations)", tickformat=".0%", range=[0, 1], constrain="domain")
+    fig.update_yaxes(title="Cumulative share of citations", tickformat=".0%", range=[0, 1])
     return _base_layout(fig, title="Citation concentration (Lorenz curve)", height=460)
 
 
@@ -358,8 +358,6 @@ def null_distribution_figure(
         fillcolor="rgba(127,127,127,0.18)",
         line_width=0,
         layer="below",
-        annotation_text="Null 2.5–97.5%",
-        annotation_position="top left",
         name="null_range",
     )
     fig.add_trace(
@@ -379,17 +377,32 @@ def null_distribution_figure(
     fig.add_vline(
         x=observed,
         line={"color": "#D55E00", "width": 3},
-        annotation_text=f"Observed = {observed:.3f}",
-        annotation_position="top right",
         name="observed",
+    )
+    fig.add_annotation(
+        x=0.0,
+        y=1.02,
+        xref="paper",
+        yref="paper",
+        xanchor="left",
+        yanchor="bottom",
+        showarrow=False,
+        align="left",
+        text=(
+            f"<span style='color:#D55E00'>━</span> Observed = {observed:.3f}   "
+            f"┆ Null median = {median:.3f}<br>"
+            f"<span style='color:#999999'>█</span> Null 2.5–97.5% = [{p025:.3f}, {p975:.3f}]"
+        ),
+        name="null_summary",
     )
     lo = min(float(values.min()) if not values.empty else observed, observed, p025)
     hi = max(float(values.max()) if not values.empty else observed, observed, p975)
     pad = (hi - lo) * 0.08 or 0.01
     fig.update_xaxes(title=label, range=[lo - pad, hi + pad])
     fig.update_yaxes(title="Permutation draws")
-    fig.update_layout(showlegend=False, bargap=0.02)
-    return _base_layout(fig, title=f"Permutation null distribution: {label}", height=340)
+    _base_layout(fig, title=f"Permutation null distribution: {label}", height=360)
+    fig.update_layout(showlegend=False, bargap=0.02, margin={"t": 100})
+    return fig
 
 
 def figure_to_bytes(fig: go.Figure, fmt: str) -> bytes:
