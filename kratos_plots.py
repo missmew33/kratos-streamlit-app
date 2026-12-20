@@ -522,14 +522,16 @@ def lambda_sensitivity_figure(table: pd.DataFrame, *, primary_lambda: float = 0.
             name="primary_lambda",
         )
     fig.add_annotation(
-        x=primary_lambda, y=1.0, xref="x", yref="paper", yanchor="bottom",
+        x=primary_lambda, y=0.02, xref="x", yref="paper", xanchor="left", yanchor="bottom", xshift=4,
         text=f"Primary λ = {primary_lambda:g}", showarrow=False,
         font={"color": PRIMARY_COLOR, "size": 12}, name="primary_label",
     )
     fig.update_xaxes(title="λ (weight of H′D in KCDI)", range=[-0.03, 1.03], dtick=0.1)
     fig.update_yaxes(title="Value", range=[0, 1.05], col=1)
     fig.update_yaxes(range=[0, 1.05], col=2)
-    return _base_layout(fig, title="Sensitivity of KCDI and KJI to λ", height=430, notes=(SENSITIVITY_NOTE,))
+    _base_layout(fig, title="Sensitivity of KCDI and KJI to λ", height=450, notes=(SENSITIVITY_NOTE,))
+    fig.update_layout(margin={"t": 120}, legend={"y": 1.14})
+    return fig
 
 
 def imputation_distribution_figure(
@@ -580,7 +582,7 @@ def imputation_distribution_figure(
         n_draws = int(draws.groupby("corpus").size().min()) if not draws.empty else 0
         fig.add_annotation(
             x=0.0, y=1.0, xref="paper", yref="paper", xanchor="left", yanchor="bottom",
-            yshift=4, showarrow=False, align="left",
+            yshift=6, showarrow=False, align="left",
             text=(
                 f"Cross-corpus KJI ordering differs from the observed ordering in "
                 f"{share_ranking_changed:.1%} of {n_draws:,} imputed draws"
@@ -589,8 +591,8 @@ def imputation_distribution_figure(
         )
     fig.update_yaxes(title="KJI", rangemode="tozero")
     fig.update_xaxes(title="Corpus")
-    _base_layout(fig, title="Unresolved gender proxy: observed vs imputed KJI", height=430, notes=(SENSITIVITY_NOTE,))
-    fig.update_layout(margin={"t": 100})
+    _base_layout(fig, title="Unresolved gender proxy: observed vs imputed KJI", height=450, notes=(SENSITIVITY_NOTE,))
+    fig.update_layout(margin={"t": 130}, legend={"y": 1.1})
     return fig
 
 

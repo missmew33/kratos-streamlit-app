@@ -547,3 +547,49 @@ def ordering_stability(
         "imputation_share_ranking_preserved": 1.0 - imputation_share_changed,
         "multiverse_specifications_changing_ranking": multiverse_fail,
     }
+
+
+# ---------------------------------------------------------------------------
+# Orchestration for the Streamlit page (aggregated outputs only).
+# ---------------------------------------------------------------------------
+
+
+def run_sensitivity(
+    corpora: Mapping[str, pd.DataFrame],
+    *,
+    B: int = IMPUTATION_B,
+    seed: int = SENSITIVITY_SEED,
+    group_col: str = "group",
+    weight_col: str = "Cited by",
+    year_col: Optional[str] = "Year",
+) -> Dict[str, object]:
+    """Run the three planned analyses and return aggregated tables (no records)."""
+    lam = lambda_sensitivity(corpora, group_col=group_col, weight_col=weight_col)
+    lam_ranks = ranking_by_lambda(lam)
+    imp_summary, imp_draws = imputation_sensitivity(
+        corpora, B=B, seed=seed, group_col=group_col, weight_col=weight_col
+    )
+    share_changed, pair_table = ranking_stability_under_imputation(imp_summary, imp_draws)
+    specs = {
+        name: specification_curve(
+            frame, B=B, seed=seed, group_col=group_col, weight_col=weight_col, year_col=year_col
+        )
+        for name, frame in corpora.items()
+    }
+    spec_long = pd.concat([t.assign(corpus=name) for name, t in specs.items()], ignore_index=True)
+    multi_ranks = multiverse_ranking(specs)
+    stability = (
+        ordering_stability(lam_ranks, share_changed, multi_ranks) if len(corpora) > 1 else None
+    )
+    return {
+        "lambda": lam,
+        "lambda_ranking": lam_ranks,
+        "imputation_summary": imp_summary,
+        "imputation_draws": imp_draws,
+        "imputation_share_ranking_changed": share_changed,
+        "imputation_pairs": pair_table,
+        "specifications": specs,
+        "specification_curve": spec_long,
+        "multiverse_ranking": multi_ranks,
+        "stability": stability,
+    }

@@ -343,3 +343,30 @@ def test_multiverse_ranking_and_figure(corpora):
     # every specification uses exactly one lambda, one unresolved option and one weighting
     used = np.array([[c != "#E5E5E5" for c in t.marker.color] for t in options])
     assert (used[:3].sum(axis=0) == 1).all() and (used[3:5].sum(axis=0) == 1).all() and (used[5:].sum(axis=0) == 1).all()
+
+
+# ---------------------------------------------------------------------------
+# 4. Page integration
+# ---------------------------------------------------------------------------
+
+
+def test_run_sensitivity_returns_only_aggregated_tables(corpora):
+    results = ks.run_sensitivity(corpora, B=10, seed=20260831)
+    assert results["stability"] is not None and isinstance(results["stability"]["stable"], bool)
+    record_columns = {"gender_category", "region", "group", "first_author", "Year"}
+    n_docs = sum(len(f) for f in corpora.values())
+    for key in ("lambda", "lambda_ranking", "imputation_summary", "imputation_pairs",
+                "specification_curve", "multiverse_ranking"):
+        table = results[key]
+        assert not record_columns & set(table.columns), key
+        assert len(table) < n_docs, key
+    single = ks.run_sensitivity({"Corpus A": corpora["Corpus A"]}, B=5, seed=1)
+    assert single["stability"] is None
+
+
+def test_sensitivity_page_starts_without_exception():
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_file(str(ROOT / "pages" / "4_Sensitivity.py"), default_timeout=30).run()
+    assert not at.exception
+    assert any("analysis_plan.md" in c.value for c in at.caption)
