@@ -16,7 +16,7 @@ Visual conventions
 
 from __future__ import annotations
 
-from typing import Dict, Iterable, Mapping, Sequence, Tuple
+from typing import Dict, Iterable, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -530,6 +530,68 @@ def lambda_sensitivity_figure(table: pd.DataFrame, *, primary_lambda: float = 0.
     fig.update_yaxes(title="Value", range=[0, 1.05], col=1)
     fig.update_yaxes(range=[0, 1.05], col=2)
     return _base_layout(fig, title="Sensitivity of KCDI and KJI to λ", height=430, notes=(SENSITIVITY_NOTE,))
+
+
+def imputation_distribution_figure(
+    draws: pd.DataFrame,
+    summary: pd.DataFrame,
+    *,
+    share_ranking_changed: Optional[float] = None,
+) -> go.Figure:
+    """Observed KJI against its distribution under stratified gender imputation.
+
+    ``draws`` and ``summary`` come from ``kratos_sensitivity.imputation_sensitivity``;
+    ``share_ranking_changed`` from ``ranking_stability_under_imputation``. One box
+    per corpus (B imputed draws) with the observed exclusion value as a diamond.
+    """
+    if {"corpus", "KJI"} - set(draws.columns) or {"corpus", "observed_KJI"} - set(summary.columns):
+        raise ValueError("draws/summary are missing corpus/KJI columns")
+    fig = go.Figure()
+    names = list(summary["corpus"])
+    for i, name in enumerate(names):
+        color = CORPUS_COLORS[i % len(CORPUS_COLORS)]
+        values = draws.loc[draws["corpus"] == name, "KJI"]
+        fig.add_trace(
+            go.Box(
+                x=[str(name)] * len(values),
+                y=values,
+                name=str(name),
+                legendgroup="imputed",
+                showlegend=i == 0,
+                boxpoints=False,
+                fillcolor=color,
+                opacity=0.55,
+                line={"color": color},
+                hovertemplate=f"{name}<br>Imputed KJI: %{{y:.4f}}<extra></extra>",
+            )
+        )
+    fig.update_traces(selector={"type": "box"}, name="KJI with imputation (B draws)")
+    fig.add_trace(
+        go.Scatter(
+            x=[str(n) for n in names],
+            y=summary["observed_KJI"],
+            mode="markers",
+            name="Observed KJI (unresolved excluded)",
+            marker={"color": PRIMARY_COLOR, "symbol": "diamond", "size": 13, "line": {"color": "white", "width": 1}},
+            hovertemplate="%{x}<br>Observed KJI: %{y:.4f}<extra></extra>",
+        )
+    )
+    if share_ranking_changed is not None:
+        n_draws = int(draws.groupby("corpus").size().min()) if not draws.empty else 0
+        fig.add_annotation(
+            x=0.0, y=1.0, xref="paper", yref="paper", xanchor="left", yanchor="bottom",
+            yshift=4, showarrow=False, align="left",
+            text=(
+                f"Cross-corpus KJI ordering differs from the observed ordering in "
+                f"{share_ranking_changed:.1%} of {n_draws:,} imputed draws"
+            ),
+            name="ranking_change",
+        )
+    fig.update_yaxes(title="KJI", rangemode="tozero")
+    fig.update_xaxes(title="Corpus")
+    _base_layout(fig, title="Unresolved gender proxy: observed vs imputed KJI", height=430, notes=(SENSITIVITY_NOTE,))
+    fig.update_layout(margin={"t": 100})
+    return fig
 
 
 STATIC_EXPORT_UNAVAILABLE_MESSAGE = (

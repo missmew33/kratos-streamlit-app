@@ -195,3 +195,59 @@ def test_lambda_figure_values(corpora):
     assert len(vlines) == 2 and all(s.x0 == 0.5 for s in vlines)
     footnote = [a.text for a in fig.layout.annotations if a.name == "footnote"][0]
     assert SENSITIVITY_NOTE in footnote
+
+
+# ---------------------------------------------------------------------------
+# 2. Imputation
+# ---------------------------------------------------------------------------
+
+
+def test_imputation_sensitivity_matches_moved_procedure_and_is_reproducible(corpora):
+    summary, draws = ks.imputation_sensitivity(corpora, B=30, seed=20260831)
+    again_summary, again_draws = ks.imputation_sensitivity(corpora, B=30, seed=20260831)
+    pd.testing.assert_frame_equal(summary, again_summary)
+    pd.testing.assert_frame_equal(draws, again_draws)
+    other_summary, _ = ks.imputation_sensitivity(corpora, B=30, seed=1)
+    assert not other_summary["imputed_KJI_median"].equals(summary["imputed_KJI_median"])
+
+    a = corpora["Corpus A"]
+    direct, _ = ks.stratified_gender_sensitivity(a, B=30, seed=20260831, weight_col="Cited by")
+    from_long = draws[draws["corpus"] == "Corpus A"].drop(columns="corpus").reset_index(drop=True)
+    pd.testing.assert_frame_equal(from_long, direct)
+
+    _, details = compute_kratos_fixed_g(a)
+    row = summary.set_index("corpus").loc["Corpus A"]
+    assert row["observed_KJI"] == pytest.approx(details["KJI"])
+    assert row["imputed_KJI_median"] == pytest.approx(direct["KJI"].median())
+    assert (draws["KJI"] <= draws["KCDI"] + 1e-12).all()
+    assert (draws["demographic_coverage"] >= summary["observed_coverage"].min() - 1e-12).all()
+
+
+def test_ranking_stability_counts_reversals():
+    summary = pd.DataFrame({"corpus": ["X", "Y"], "observed_KJI": [0.5, 0.4]})
+    draws = pd.DataFrame(
+        {
+            "corpus": ["X", "Y"] * 4,
+            "draw": [0, 0, 1, 1, 2, 2, 3, 3],
+            "KJI": [0.5, 0.4, 0.3, 0.45, 0.6, 0.6, 0.55, 0.2],
+        }
+    )
+    share, pairs = ks.ranking_stability_under_imputation(summary, draws)
+    assert share == pytest.approx(0.25)  # only draw 1 reverses; draw 2 is a tie
+    assert pairs.loc[0, "share_of_draws_reversed"] == pytest.approx(0.25)
+    assert pairs.loc[0, "corpus_higher_observed"] == "X"
+
+
+def test_imputation_figure_values(corpora):
+    from kratos_plots import imputation_distribution_figure
+
+    summary, draws = ks.imputation_sensitivity(corpora, B=20, seed=20260831)
+    share, _ = ks.ranking_stability_under_imputation(summary, draws)
+    fig = imputation_distribution_figure(draws, summary, share_ranking_changed=share)
+    boxes = [t for t in fig.data if t.type == "box"]
+    assert len(boxes) == 3
+    assert list(boxes[1].y) == pytest.approx(draws[draws["corpus"] == "Corpus B"]["KJI"].tolist())
+    observed = [t for t in fig.data if t.type == "scatter"][0]
+    assert list(observed.y) == pytest.approx(summary["observed_KJI"].tolist())
+    note = [a.text for a in fig.layout.annotations if a.name == "ranking_change"][0]
+    assert f"{share:.1%} of 20 imputed draws" in note

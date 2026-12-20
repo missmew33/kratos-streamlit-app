@@ -267,3 +267,93 @@ def ranking_by_lambda(
         )
         previous = values
     return pd.DataFrame(rows)
+
+
+# ---------------------------------------------------------------------------
+# 2. Unresolved metadata: stratified gender imputation across corpora
+# ---------------------------------------------------------------------------
+
+
+def imputation_sensitivity(
+    corpora: Mapping[str, pd.DataFrame],
+    *,
+    B: int = IMPUTATION_B,
+    seed: int = SENSITIVITY_SEED,
+    group_col: str = "group",
+    weight_col: str = "Cited by",
+) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Observed (exclusion) KJI versus KJI under stratified gender imputation.
+
+    For each corpus, ``stratified_gender_sensitivity`` is run with the same seed
+    (as the original script does per file), so draw ``d`` of every corpus is
+    paired by index for ranking comparisons. Returns (summary, draws) where
+    ``draws`` has one row per corpus and draw with the METRICS columns.
+    """
+    summaries = []
+    all_draws = []
+    for name, frame in corpora.items():
+        _, observed = compute_kratos_fixed_g(frame, group_col=group_col, weight_col=weight_col)
+        draws, _ = stratified_gender_sensitivity(frame, B=B, seed=seed, weight_col=weight_col)
+        n_imputed = int(
+            (
+                frame["region"].isin(["Global North", "Global South"])
+                & (frame["gender_category"] == "unknown")
+            ).sum()
+        )
+        kji = draws["KJI"]
+        summaries.append(
+            {
+                "corpus": name,
+                "B": int(B),
+                "seed": int(seed),
+                "n_documents": int(len(frame)),
+                "n_gender_imputed_per_draw": n_imputed,
+                "observed_coverage": observed["demographic_coverage"],
+                "imputed_coverage": float(draws["demographic_coverage"].median()),
+                "observed_KJI": observed["KJI"],
+                "imputed_KJI_median": float(kji.median()),
+                "imputed_KJI_p025": float(kji.quantile(0.025)),
+                "imputed_KJI_p975": float(kji.quantile(0.975)),
+            }
+        )
+        all_draws.append(draws.assign(corpus=name))
+    draws_long = pd.concat(all_draws, ignore_index=True) if all_draws else pd.DataFrame()
+    if not draws_long.empty:
+        draws_long = draws_long[["corpus", "draw", *METRICS]]
+    return pd.DataFrame(summaries), draws_long
+
+
+def ranking_stability_under_imputation(
+    summary: pd.DataFrame, draws: pd.DataFrame, *, metric: str = "KJI"
+) -> Tuple[float, pd.DataFrame]:
+    """Share of draws whose ranking differs from the observed ranking, and per pair.
+
+    The reference is the observed (exclusion) ranking. Returns
+    (share_of_draws_with_any_reversal, per-pair table).
+    """
+    reference = dict(zip(summary["corpus"], summary[f"observed_{metric}"]))
+    names = ranking(reference)
+    pairs = [(a, b) for i, a in enumerate(names) for b in names[i + 1:]]
+    wide = draws.pivot(index="draw", columns="corpus", values=metric)
+    n_draws = len(wide)
+    changed = 0
+    pair_counts = {pair: 0 for pair in pairs}
+    for _, row in wide.iterrows():
+        rev = reversed_pairs(row.to_dict(), reference)
+        changed += bool(rev)
+        for pair in rev:
+            pair_counts[pair] += 1
+    pair_table = pd.DataFrame(
+        [
+            {
+                "corpus_higher_observed": a,
+                "corpus_lower_observed": b,
+                "observed_difference": float(reference[a]) - float(reference[b]),
+                "observed_tie": _pair_sign(reference, a, b) == 0,
+                "share_of_draws_reversed": (pair_counts[(a, b)] / n_draws) if n_draws else np.nan,
+            }
+            for a, b in pairs
+        ]
+    )
+    share = changed / n_draws if n_draws else float("nan")
+    return float(share), pair_table
