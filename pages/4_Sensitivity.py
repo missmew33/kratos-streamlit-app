@@ -51,7 +51,7 @@ with st.sidebar:
     )
     post_hoc = st.toggle(
         "Include post hoc analyses",
-        value=True,
+        value=False,
         help=(
             "Amendment 2026-12-20b, written after viewing real-data results: 3-year windows for sparse "
             f"publication years, bootstrap CI of the primary KJI (B = {BOOTSTRAP_B:,}) and Manski-type "
@@ -188,6 +188,12 @@ st.dataframe(_round(results["imputation_summary"]), width="stretch", hide_index=
 if post_hoc:
     st.markdown("**Post hoc: bootstrap 95% CI of the primary KJI** (resolved set, raw citations, λ = 0.5)")
     st.dataframe(_round(results["bootstrap"]), width="stretch", hide_index=True)
+    if multi:
+        st.markdown(
+            "**Post hoc: pairwise bootstrap comparison** — share of draws keeping the observed order "
+            "and 95% interval of the KJI difference (draws paired by index; independent samples)"
+        )
+        st.dataframe(_round(results["bootstrap_pairs"]), width="stretch", hide_index=True)
     st.markdown("**Post hoc: Manski-type bounds of KJI over assignments of unresolved gender**")
     st.dataframe(_round(results["bounds"]), width="stretch", hide_index=True)
     st.caption(
@@ -226,6 +232,14 @@ if post_hoc:
         + "; ".join(f"{r.corpus}: {r.sparse_years or 'none'}" for r in sparse.itertuples())
         + "."
     )
+    st.dataframe(sparse, width="stretch", hide_index=True)
+    still = sparse[sparse["n_sparse_after_windowing"] > 0]
+    if not still.empty:
+        st.warning(
+            "Sparse after windowing (fewer than "
+            f"{WINDOW_MIN_DOCS} documents even in the 3-year window): "
+            + "; ".join(f"{r.corpus}: {r.sparse_after_windowing}" for r in still.itertuples())
+        )
 if multi:
     st.markdown("**Cross-corpus KJI ranking by specification**" + (" (post hoc rows flagged)" if post_hoc else ""))
     st.dataframe(results["multiverse_ranking"], width="stretch", hide_index=True)
@@ -267,6 +281,7 @@ if post_hoc:
             "post_hoc_bootstrap": results["bootstrap"],
             "post_hoc_bounds": results["bounds"],
             "post_hoc_sparse_years": results["sparse_years"],
+            **({"post_hoc_bootstrap_pairs": results["bootstrap_pairs"]} if multi else {}),
         }
     )
 buttons = st.container(horizontal=True)
